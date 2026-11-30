@@ -91,7 +91,7 @@
     S.expenses = e.data || [];
     S.pos = c.data || [];
     S.prs = p.data || [];
-    S.prq = q.data || [];
+    S.prq = (q.data || []).filter(x => x.status !== 'Pending' || S.prs.some(p => String(p.id) === String(x.id) && p.procurement_submitted_at));
   }
 
   const forLabel = x => x.requisition_id || (x.logistics_requisition_id ? 'Logistics #' + x.logistics_requisition_id : '');

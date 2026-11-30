@@ -16,7 +16,7 @@
   const sb = window.supabaseClient;
   const LOGIN_URL = "../Log_in/login.html";
   const LOGO_URL = "../logo/pynx-logo.png";
-  const ALLOWED_DEPARTMENTS = ["marketing", "admin"];
+  const ALLOWED_DEPARTMENTS = ["marketing"];
   const BUCKET = "marketing-designs";
   const DEMO_TOOLS = false;                // Admin, Inventory and Purchasing are connected now, so the pretend buttons stay hidden
   const POLL_MS = 30000;                   // backup check for new data
@@ -238,7 +238,7 @@
     switch (r.status) {
       case "Pending":   return "Waiting for Admin approval";
       case "Approved":  return r.inventoryConfirmed ? "Inventory confirmed availability" : "Approved by Admin · waiting for Inventory to check stock";
-      case "Rejected":  return "Returned by Admin" + (r.remarks ? " · " + r.remarks : "");
+      case "Rejected":  return (String(r.remarks||"").startsWith("Inventory decline:") ? "Declined by Inventory" : "Returned by Admin") + (r.remarks ? " · " + r.remarks : "");
       case "Partial":   return "Partially fulfilled (" + releasedSummary(r) + ")";
       case "Completed": return "Fully released to Marketing";
       default:          return r.status;
@@ -661,7 +661,7 @@
         <div class="req-material">${esc(materialLabel(r))} · ${esc(qtyLabel(r))}</div>
         <div class="muted">${esc(r.project)} · ${fmtDate(r.createdAt)}</div>
         ${r.status === "Partial" ? `<div class="req-progress">${bar(fulfilment(r))}<span class="muted">${fulfilment(r)}% released</span></div>` : ""}
-        ${r.status === "Rejected" ? `<div class="remark remark-bad"><b>Admin remarks:</b> ${esc(r.remarks || "No remarks provided.")}</div>
+        ${r.status === "Rejected" ? `<div class="remark remark-bad"><b>Decision remarks:</b> ${esc(r.remarks || "No remarks provided.")}</div>
           <button type="button" class="btn btn-light btn-sm" data-resubmit="${r.id}">Revise &amp; resubmit</button>` : ""}
       </li>`).join("") + "</ul>";
   }
@@ -1495,12 +1495,12 @@
           r.items.map(i => { const rem = Math.max(0, i.qty - i.released);
             return `<tr><td class="product">${esc(i.name)}</td><td class="right">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="right">${fmtNum(i.released)}</td>
               <td class="right">${rem ? fmtNum(rem) : '<span class="badge badge-green">Done</span>'}</td></tr>`; }).join("")}</tbody></table></div>
-        ${r.remarks ? `<div class="remark ${r.status === "Rejected" ? "remark-bad" : ""}"><b>Admin remarks:</b> ${esc(r.remarks)}</div>` : ""}
+        ${r.remarks ? `<div class="remark ${r.status === "Rejected" ? "remark-bad" : ""}"><b>Decision remarks:</b> ${esc(r.remarks)}</div>` : ""}
         <h3 class="sub-title">Activity</h3>
         <ul class="timeline">${r.timeline.map(t => `<li><b>${esc(t.by)}</b> · ${esc(t.text)}<span>${fmtDateTime(t.at)}</span></li>`).join("")}</ul>
         ${sims.length ? `<div class="demo-box"><p><b>Demo tools</b> — pretend to be another department to see how this request and your notifications update. Remove when the Admin and Inventory pages are connected.</p>
           <div class="demo-btns">${sims.map(s => `<button type="button" class="btn btn-light btn-sm" data-sim="${s[0]}">${s[1]}</button>`).join("")}</div></div>` : ""}
-        <div class="modal-actions">${r.status === "Rejected" ? '<button type="button" class="btn btn-dark" data-resubmit>Revise &amp; resubmit</button>' : ""}
+        <div class="modal-actions">${r.status === "Rejected" && !r.items.some(i=>i.released>0) ? '<button type="button" class="btn btn-dark" data-resubmit>Revise &amp; resubmit</button>' : ""}
           <button type="button" class="btn btn-light" data-close>Close</button></div>`;
     }
     paint();

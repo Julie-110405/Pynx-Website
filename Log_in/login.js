@@ -57,15 +57,14 @@ function setLoading(isLoading) {
 /* "Marketing", " MARKETING ", "Marketing & Design" -> "marketing" */
 function normalizeDepartment(value) {
     const text = String(value || "").trim().toLowerCase();
-
-    if (KNOWN_DEPARTMENTS.includes(text)) return text;
-    if (text.includes("logictics")) return "logistics";
-    if (text.includes("purchas")) return "procurement";
-
-    const match = KNOWN_DEPARTMENTS.find(function (key) {
-        return text.includes(key);
-    });
-    return match || text;
+    const aliases = {
+        "marketing & design": "marketing",
+        "logictics": "logistics",
+        "purchasing": "procurement"
+    };
+    const department = Object.prototype.hasOwnProperty.call(aliases, text)
+        ? aliases[text] : text;
+    return KNOWN_DEPARTMENTS.includes(department) ? department : "";
 }
 
 /* List of emails to try for what the user typed */

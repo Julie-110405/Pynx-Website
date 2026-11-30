@@ -463,3 +463,5 @@ label {
         background: none;
     }
 }
+
+.pr-summary{background:#f5f3ef;border-radius:12px;padding:16px;margin:12px 0}.pr-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px}.pr-warning{color:#b3392f;background:#faeae7;padding:12px;border-radius:10px}.modal label{display:block;margin:12px 0 5px}.modal textarea,.modal select,.modal input{width:100%;box-sizing:border-box}.pr-actions button:disabled{opacity:.5}

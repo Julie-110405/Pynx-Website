@@ -12,7 +12,7 @@
 
   const sb = window.supabaseClient;
   const LOGIN_URL = '../Log_in/login.html';
-  const ALLOWED_DEPARTMENTS = ['inventory', 'admin'];
+  const ALLOWED_DEPARTMENTS = ['inventory'];
   const REQ_DEPT = 'Marketing & Design';
   const PRODUCT_CATEGORIES = ['Bikini', 'Cap'];
   const PRODUCT_SUPPLIER = 'House of Fabrics';
@@ -27,9 +27,9 @@
 
   const NAV = [
     { id: 'dashboard',   icon: '▦', label: 'Dashboard' },
-    { id: 'requisition', icon: '☰', label: 'Requisition' },
-    { id: 'products',    icon: '▤', label: 'Products' },
-    { id: 'delivery',    icon: '▷', label: 'Delivery' },
+    { id: 'requisition', icon: '☰', label: 'Stock Requests' },
+    { id: 'products',    icon: '▤', label: 'Products & Materials' },
+    { id: 'delivery',    icon: '▷', label: 'Purchasing & Deliveries' },
     { id: 'reports',     icon: '▥', label: 'Inventory Reports' }
   ];
 
@@ -96,7 +96,7 @@
 
   /* The three stages shown to the person: Pending for purchase, Purchasing, Purchase completed */
   const STAGE = {
-    'Pending Admin':   { label: 'Pending for purchase', tone: 'warn', note: 'Waiting for Admin approval' },
+    'Pending Admin':   { label: 'Legacy approval pending', tone: 'warn', note: 'Existing request awaiting Admin approval' },
     'With Purchasing': { label: 'Pending for purchase', tone: 'warn', note: 'Approved · waiting for Procurement to order' },
     'Ordered':         { label: 'Purchasing',           tone: 'warn', note: 'Ordered from the supplier · waiting for delivery' },
     'Delivered':       { label: 'Purchasing',           tone: 'warn', note: 'Delivered · waiting to be added to Products' },
@@ -197,6 +197,16 @@
         closeModal();
         resolve(true);
       });
+    });
+  }
+
+  function actionDialog(title,message,label,reason=false){
+    return new Promise(resolve=>{
+      const overlay=document.createElement('div'); overlay.className='modal'; overlay.style.zIndex='9999'; overlay.setAttribute('role','dialog'); overlay.setAttribute('aria-modal','true');
+      overlay.innerHTML=`<div class="card"><h2>${esc(title)}</h2><p>${esc(message)}</p>${reason?'<label>Reason for declining *</label><textarea rows="3" aria-label="Reason for declining"></textarea>':''}<p class="acts"><button data-cancel>Cancel</button><button class="${reason?'dng':'pri'}" data-confirm ${reason?'disabled':''}>${esc(label)}</button></p></div>`;
+      document.body.appendChild(overlay); const input=$('textarea',overlay), yes=$('[data-confirm]',overlay); const finish=v=>{overlay.remove();document.removeEventListener('keydown',escape,true);resolve(v);}; const escape=e=>{if(e.key==='Escape'){e.stopImmediatePropagation();finish(false);}};document.addEventListener('keydown',escape,true);
+      if(input){input.oninput=()=>yes.disabled=input.value.trim().length<5;input.focus();}else yes.focus();
+      $('[data-cancel]',overlay).onclick=()=>finish(false);yes.onclick=()=>finish(input?input.value.trim():true);
     });
   }
 
@@ -378,15 +388,13 @@
   /* ---------------------------------------------------------------------
      DASHBOARD
      --------------------------------------------------------------------- */
-  function viewDashboard(root) {
+  async function viewDashboard(root) {
+    const [requests, inspections] = await Promise.all([sb.from("marketing_requisitions").select("id,status,inventory_confirmed").in("status",["Approved","Partial"]),sb.from("deliveries").select("id",{count:"exact",head:true}).eq("status","Received")]);
+    if(!root.isConnected)return;
+    const pending=requests.data||[];
     const act = activeProducts();
-    const totalUnits = act.reduce((s, p) => s + Number(p.qty), 0);
-    const lowCount = act.filter(p => statusOf(p) === 'Low').length;
-    const outCount = act.filter(p => statusOf(p) === 'Out').length;
-    const byCat = {};
-    act.forEach(p => { byCat[p.category] = (byCat[p.category] || 0) + Number(p.qty); });
-    const top = Object.entries(byCat).sort((a, b) => b[1] - a[1]).slice(0, 4);
-    const topMax = Math.max(1, ...top.map(t => t[1]));
+    const units = {}; act.forEach(p=>{const u=p.unit||'unspecified';units[u]=(units[u]||0)+Number(p.qty);});
+    const outCount=act.filter(p=>statusOf(p)==='Out').length;
     const alerts = act.filter(p => statusOf(p) !== 'In').sort((a, b) => a.qty - b.qty);
     const lastIn = state.movements.find(m => m.type === 'in' && m.party !== 'Opening balance' && m.party !== 'Stock adjustment');
     const recent = state.movements.filter(m => m.party !== 'Opening balance').slice(0, 6);
@@ -394,7 +402,7 @@
     const activityRows = recent.map(m => `<tr>
       <td>${fdate(m.movement_date)}</td>
       <td>${esc(m.ref_no)}</td>
-      <td>${m.type === 'in' ? pill('ok', 'Received') : pill('warn', 'Released')}</td>
+      <td>${pill(m.type==='in'?'ok':'warn', /adjustment/i.test(m.party||'')?'Stock Adjustment':/requisition/i.test(m.reason||'')?'Requisition Release':/delivery/i.test([m.reason,m.party].join(' '))?'Supplier Delivery':m.type==='in'?'Stock In':'Stock Out')}</td>
       <td><b>${esc(productName(m.sku))}</b></td>
       <td class="r">${m.type === 'in' ? '+' : '-'}${num(m.qty)} ${esc(productUnit(m.sku))}</td>
       <td>${esc(m.type === 'in' ? (m.party || '—') : [m.reason, m.party].filter(Boolean).join(' / ') || '—')}</td>
@@ -402,36 +410,8 @@
 
     root.innerHTML = `
       ${head('Welcome to Inventory!', new Date().toLocaleDateString(CFG.locale, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }))}
-      <div class="grid g3">
-        <div class="card">
-          <h2>Stock History</h2>
-          <div class="big">${num(totalUnits)}</div>
-          <div class="mut">Total units on hand</div>
-          <p class="mut" style="margin-top:22px">${lastIn
-            ? `Last restocked: ${fdate(lastIn.movement_date)} · ${esc(productName(lastIn.sku))}`
-            : 'No restocking recorded yet'}</p>
-        </div>
-        <div class="card">
-          <h2>Top Categories</h2>
-          ${top.length ? top.map(([c, q]) => `
-            <div class="row tight"><span>${esc(c)}</span><b>${num(q)}</b></div>
-            <div class="bar"><i style="width:${Math.round(q / topMax * 100)}%"></i></div>`).join('')
-            : '<p class="mut">No products yet.</p>'}
-        </div>
-        <div class="card">
-          <h2>Low Stock Alerts <span class="count-badge">${alerts.length}</span></h2>
-          ${alerts.length ? alerts.slice(0, 5).map(p => `
-            <div class="row"><span>${esc(p.name)}</span>
-              <span>${num(p.qty)} ${esc(p.unit)} ${statusPill(p)}</span></div>`).join('')
-            : '<p class="mut">All products are above their minimum level.</p>'}
-        </div>
-      </div>
-      <div class="grid g4">
-        <div class="card"><div class="mut">Total Products</div><div class="big">${act.length}</div><div class="mut">Active registered items</div></div>
-        <div class="card"><div class="mut">Low Stock Items</div><div class="big">${lowCount}</div><div class="mut">At or below minimum level</div></div>
-        <div class="card"><div class="mut">Out of Stock</div><div class="big">${outCount}</div><div class="mut">Currently unavailable</div></div>
-        <div class="card"><div class="mut">Open Purchasing</div><div class="big">${state.purchases.filter(isOpenReq).length}</div><div class="mut">Follow them in the Delivery menu</div></div>
-      </div>
+      <div class="grid g4">${[['Requests to Review',requests.error?'—':pending.filter(r=>r.status==='Approved'&&!r.inventory_confirmed).length,'requisition'],['Pending Fulfillment',requests.error?'—':pending.filter(r=>r.status==='Partial'||r.inventory_confirmed).length,'requisition'],['Awaiting Inspection',inspections.error?'—':inspections.count,'delivery'],['Stock Alerts',alerts.length,'products']].map(([label,count,target])=>`<div class="card"><div class="mut">${label}</div><div class="big">${count}</div><button data-go="${target}">View details →</button></div>`).join('')}</div>
+      <div class="grid g2"><div class="card"><h2>Needs Your Attention</h2>${alerts.slice(0,5).map(p=>`<div class="row"><span>${esc(p.name)}</span><span>${num(p.qty)} ${esc(p.unit)} ${statusPill(p)}</span></div>`).join('')||'<p class="mut">No stock alerts.</p>'}${pending.filter(r=>r.status==='Partial').slice(0,5).map(r=>`<div class="row"><b>${esc(r.id)}</b><span>Partially fulfilled</span></div>`).join('')}<p class="mut">${state.purchases.filter(isOpenReq).length} open purchasing requests</p></div><div class="card"><h2>Stock Overview</h2><div class="row"><span>Registered items</span><b>${act.length}</b></div><div class="row"><span>Out of stock</span><b>${outCount}</b></div>${Object.entries(units).map(([u,q])=>`<div class="row"><span>Stock in ${esc(u)}</span><b>${num(q)}</b></div>`).join('')}</div></div>
       <div class="card">
         <h2>Recent Inventory Activity</h2>
         ${table(['Date', 'Reference', 'Type', 'Product', '#Quantity', 'Source / Issued to'], activityRows,
@@ -461,7 +441,7 @@
      REQUISITION: Accept (confirm + release + deduct stock), Decline, request purchasing
      Also: project design requests from Marketing (check stock, send shortage to Purchasing)
      --------------------------------------------------------------------- */
-  const rq = { status: 'active' };
+  const rq = { status: 'review', q: '', page: 1, filter: '' };
 
   /* Works out, for every material of a requisition, what can be released and what is short */
   function analyzeReq(r) {
@@ -471,7 +451,7 @@
       const onHand = p && !p.archived ? Number(p.qty) : 0;
       const minLevel = p && !p.archived ? Number(p.min_level) : 0;
       /* Stock that can be released without dropping below the minimum level */
-      const spare = Math.max(0, onHand - minLevel);
+      const spare = Math.max(0, onHand);
       const reserveShort = Math.max(0, remaining - spare);
       return {
         it, p, remaining, onHand, minLevel,
@@ -488,16 +468,11 @@
     return { lines, totalShort, totalBlock };
   }
 
-  /* One sentence that explains why a requisition cannot be accepted ('' when it can be) */
+  /* Minimum stock is a warning only; actual shortages remain open. */
   function blockReason(a) {
-    const parts = a.lines.filter(L => L.reserveShort > 0).map(L => {
-      const u = L.it.unit, n = L.it.material_name;
-      if (L.onHand < L.remaining) {
-        return `only ${num(L.onHand)} ${u} of ${n} is on hand but ${num(L.remaining)} ${u} is needed`;
-      }
-      return `releasing ${num(L.remaining)} ${u} of ${n} would leave only ${num(L.onHand - L.remaining)} ${u}, which is below its minimum stock level of ${num(L.minLevel)} ${u}`;
-    });
-    return parts.length ? 'This request cannot be accepted because ' + parts.join('; ') + '.' : '';
+    return a.lines.filter(L => L.shortage > 0).map(L =>
+      `${L.it.material_name}: ${num(L.onHand)} ${L.it.unit} available, ${num(L.remaining)} needed, ${num(L.shortage)} short.`
+    ).join(' ');
   }
 
   /* Same idea for the products of a Marketing design project */
@@ -510,14 +485,15 @@
     return { lines, totalShort: lines.reduce((s, L) => s + L.shortage, 0) };
   }
 
+  let stockRequestType = "req", designSearch = "", designPage = 1, designStage = "review";
   async function viewRequisition(root, openId) {
     root.innerHTML = head('Requisition', 'Process approved material requests from other departments.') +
       '<div class="card"><p class="mut">Loading requisitions…</p></div>';
 
     const { data, error } = await sb.from('marketing_requisitions')
-      .select('id, project, reason, needed_by, status, inventory_confirmed, created_at, ' +
+      .select('id, project, reason, needed_by, status, inventory_confirmed, remarks, created_at, ' +
               'marketing_requisition_items(id, sku, material_name, unit, qty, released)')
-      .in('status', ['Approved', 'Partial', 'Completed'])
+      .in('status', ['Approved', 'Partial', 'Completed', 'Rejected'])
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -537,306 +513,120 @@
       .order('updated_at', { ascending: false });
     const designs = dres.error ? [] : (dres.data || []).map(d => ({ ...d, items: d.marketing_design_materials || [] }));
 
-    const toValidate = reqs.filter(r => r.status === 'Approved' && !r.inventory_confirmed && !isDeclined(r)).length;
-    const ready = reqs.filter(r => r.inventory_confirmed && r.status !== 'Completed').length;
-
-    const stat = r => {
-      if (r.status === 'Completed') return pill('ok', 'Completed');
-      if (r.status === 'Partial') return pill('warn', 'Partially released');
-      if (r.inventory_confirmed) return pill('ok', 'Ready to release');
-      if (isDeclined(r)) {
-        return analyzeReq(r).totalBlock === 0
-          ? pill('warn', 'Stock now available · accept it')
-          : pill('bad', 'Declined · not enough stock');
-      }
-      return pill('warn', 'To validate');
-    };
-
+    const linked = r => state.purchases.filter(p => String(p.requisition_id) === String(r.id) && isOpenReq(p));
+    const group = r => r.status === 'Rejected' ? 'declined' : r.status === 'Completed' ? 'complete' : linked(r).length || r.status === 'Partial' || r.inventory_confirmed ? 'progress' : 'review';
+    const tabs = [['review','To Review'],['progress','In Progress'],['complete','Completed'],['declined','Declined']];
+    const detail = r => r.status==='Rejected'?'Declined':r.status==='Completed'?'Fully fulfilled':linked(r).length?'Awaiting purchase / delivery':r.status==='Partial'?'Partially released':r.inventory_confirmed?'Ready to release':analyzeReq(r).totalShort>0?'Stock shortage':'Stock available';
     const wrap = document.createElement('div');
-    wrap.innerHTML = `
-      ${head('Requisition', 'Accept approved requests to release materials and deduct stock, or decline them when stock is short.')}
-      <div class="grid g2">
-        <div class="card"><div class="mut">To validate</div><div class="big">${toValidate}</div><div class="mut">Approved, availability not checked</div></div>
-        <div class="card"><div class="mut">Ready to release</div><div class="big">${ready}</div><div class="mut">Validated, materials still to release</div></div>
-      </div>
-      <div class="card">
-        <div class="tools">
-          <select id="rq-status" aria-label="Filter">
-            ${options([['active', 'Active requests'], ['completed', 'Completed'], ['all', 'All']], rq.status)}
-          </select>
-        </div>
-        <div id="rq-table"></div>
-      </div>
-      <div class="card">
-        <h2>Project design requests</h2>
-        <p class="mut" style="margin:0 0 12px">Design projects from Marketing that Admin approved. Confirm that Inventory has every product, or decline and send the shortage to Purchasing. Materials are released later through a requisition.</p>
-        <div id="ds-table"></div>
-      </div>`;
+    wrap.innerHTML = `${head('Stock Requests','Review, fulfill and monitor departmental requisitions.')}
+      <div class="tabs"><button data-stock-type="req">Departmental Requisitions</button><button data-stock-type="design">Project Materials (${designs.filter(d=>d.inventory_check==='Waiting').length})</button></div><section id="req-section"><div class="tabs rq-tabs">${tabs.map(([id,label]) => `<button data-rq-tab="${id}">${label} (${reqs.filter(r=>group(r)===id).length})</button>`).join('')}</div>
+      <div class="card"><div class="tools"><input id="rq-search" type="search" placeholder="Search requisition" aria-label="Search requisitions"><select id="rq-filter" aria-label="Progress filter"><option value="">All statuses</option>${['Awaiting purchase / delivery','Partially released','Ready to release'].map(x=>`<option>${x}</option>`).join('')}</select></div><div id="rq-table"></div><div class="acts"><span id="rq-page-label" class="mut"></span><button data-prev>Previous</button><button data-next>Next</button></div></div>
+      </section><section id="design-section"><div class="card"><h2>Project Materials</h2><p class="mut">Review approved projects and arrange missing materials. Availability is not a reservation.</p><div class="tools"><input id="ds-search" type="search" placeholder="Search project name or ID"><select id="ds-stage"><option value="review">To Review</option><option value="progress">In Progress</option><option value="available">Stock Available</option><option value="all">All approved projects</option></select></div><div id="ds-table"></div><div class="acts"><span id="ds-page" class="mut"></span><button data-dprev>Previous</button><button data-dnext>Next</button></div></div></section>`;
     root.replaceChildren(wrap);
-
+    $('#rq-search',wrap).value=rq.q; $('#rq-filter',wrap).value=rq.filter;
     function draw() {
-      const list = reqs.filter(r => rq.status === 'all' ||
-        (rq.status === 'completed' ? r.status === 'Completed' : r.status !== 'Completed'));
-      const rows = list.map(r => {
-        const done = r.items.filter(i => Number(i.released) >= Number(i.qty)).length;
-        const first = r.items[0] ? esc(r.items[0].material_name) : '—';
-        const more = r.items.length > 1 ? ` +${r.items.length - 1} more` : '';
-
-        /* Accept / Decline buttons live inside the Status column */
-        let buttons = '';
-        if (r.status === 'Approved' && !r.inventory_confirmed) {
-          const analysis = analyzeReq(r);
-          const { totalBlock } = analysis;
-          const declined = isDeclined(r);
-          const why = blockReason(analysis);
-          buttons = `${why ? `<small style="color:var(--bad);white-space:normal;max-width:320px">${esc(why)}</small>` : ''}
-          <div class="acts left">
-            <button type="button" class="sm pri" data-accept="${esc(r.id)}" ${totalBlock > 0 ? 'disabled title="Cannot accept: not enough stock, or it would drop below the minimum level"' : ''}>Accept</button>
-            ${declined ? '' : `<button type="button" class="sm dng" data-decline-row="${esc(r.id)}" ${totalBlock === 0 ? 'disabled title="Stock is enough and stays above the minimum level, so this request cannot be declined"' : ''}>Decline</button>`}
-          </div>`;
-        }
-
-        return `<tr>
-          <td><b>${esc(r.id)}</b></td><td>${esc(r.project)}</td><td>${fdate(r.needed_by)}</td>
-          <td>${first}${more}<small>${done} of ${r.items.length} released</small></td>
-          <td>${stat(r)}${buttons}</td>
-          <td><div class="acts"><button type="button" class="sm" data-open="${esc(r.id)}">Open</button></div></td></tr>`;
-      }).join('');
-      $('#rq-table', wrap).innerHTML = table(['Reference', 'Project', 'Needed by', 'Materials', 'Status', ''], rows,
-        'No requisitions waiting for Inventory.');
+      wrap.querySelectorAll('[data-rq-tab]').forEach(b=>b.classList.toggle('on',b.dataset.rqTab===rq.status));
+      $('#rq-filter',wrap).hidden=rq.status!=='progress';
+      const list=reqs.filter(r=>group(r)===rq.status && (rq.status!=='progress'||!rq.filter||detail(r)===rq.filter) && [r.id,r.project,...r.items.map(i=>i.material_name)].join(' ').toLowerCase().includes(rq.q.toLowerCase()));
+      const pages=Math.max(1,Math.ceil(list.length/10)); rq.page=Math.min(pages,rq.page);
+      $('#rq-table',wrap).innerHTML=table(['Request','Department','Required date','Status','Action'],list.slice((rq.page-1)*10,rq.page*10).map(r=>`<tr><td><b>${esc(r.id)}</b><small>${esc(r.project)}</small></td><td>Marketing & Design</td><td>${fdate(r.needed_by)}</td><td>${pill(group(r)==='complete'?'ok':group(r)==='declined'?'bad':'warn',detail(r))}</td><td><button class="sm pri" data-open="${esc(r.id)}">${['complete','declined'].includes(group(r))?'View':'Review'}</button></td></tr>`).join(''),'No requests in this stage.');
+      $('#rq-page-label',wrap).textContent=`${list.length} requests · Page ${rq.page} of ${pages}`; $('[data-prev]',wrap).disabled=rq.page<=1; $('[data-next]',wrap).disabled=rq.page>=pages;
     }
     draw();
+    on(wrap,'click','[data-rq-tab]',el=>{rq.status=el.dataset.rqTab;rq.page=1;draw();});
+    $('#rq-search',wrap).oninput=e=>{rq.q=e.target.value;rq.page=1;draw();}; $('#rq-filter',wrap).onchange=e=>{rq.filter=e.target.value;rq.page=1;draw();};
+    $('[data-prev]',wrap).onclick=()=>{rq.page--;draw();}; $('[data-next]',wrap).onclick=()=>{rq.page++;draw();};
 
-    function drawDesigns() {
-      const rows = designs.map(d => {
-        const { lines, totalShort } = analyzeDesign(d);
-        let status;
-        let buttons = '';
-        if (d.inventory_check === 'Available') {
-          status = pill('ok', 'Stock available');
-        } else if (d.inventory_check === 'Unavailable') {
-          if (d.sent_to_purchasing) {
-            status = pill('warn', 'With Purchasing · follow it in Delivery');
-          } else {
-            status = pill('bad', 'Declined · not enough stock');
-            buttons = `<div class="acts left"><button type="button" class="sm pri" data-dsend="${esc(d.id)}">Send to Purchasing</button></div>`;
-          }
-        } else {
-          status = pill('warn', 'To check');
-          buttons = `<div class="acts left">
-            <button type="button" class="sm pri" data-dcheck="${esc(d.id)}" ${totalShort > 0 ? 'disabled title="Not enough stock to accept"' : ''}>Accept</button>
-            <button type="button" class="sm dng" data-ddecline="${esc(d.id)}" ${totalShort === 0 ? 'disabled title="Stock is enough, so this cannot be declined"' : ''}>Decline</button>
-          </div>`;
-        }
-        return `<tr>
-          <td><b>${esc(d.name)}</b><small>${esc(d.id)} · ${esc(d.category)}</small></td>
-          <td>${lines.map(L => `<small>${esc(L.it.material_name)} · need ${num(L.it.qty)}, on hand ${num(L.onHand)}${L.shortage > 0 ? ' · short ' + num(L.shortage) : ''}</small>`).join('') || '—'}</td>
-          <td>${status}${buttons}</td></tr>`;
-      }).join('');
-      $('#ds-table', wrap).innerHTML = table(['Project', 'Products (needed / on hand)', 'Status'], rows,
-        dres.error ? 'Design projects could not be loaded.' : 'No approved design projects waiting for Inventory.');
+    function switchType(){
+      $('#req-section',wrap).hidden=stockRequestType!=='req'; $('#design-section',wrap).hidden=stockRequestType!=='design';
+      wrap.querySelectorAll('[data-stock-type]').forEach(b=>b.classList.toggle('on',b.dataset.stockType===stockRequestType));
     }
-    drawDesigns();
-
-    $('#rq-status', wrap).addEventListener('change', e => { rq.status = e.target.value; draw(); });
-
+    on(wrap,'click','[data-stock-type]',el=>{stockRequestType=el.dataset.stockType;switchType();}); switchType();
+    function designGroup(d){return d.inventory_check==='Available'?'available':d.inventory_check==='Waiting'?'review':'progress';}
+    function drawDesigns(){
+      const list=designs.filter(d=>(designStage==='all'||designGroup(d)===designStage)&&[d.id,d.name,d.category].join(' ').toLowerCase().includes(designSearch.toLowerCase()));
+      const pages=Math.max(1,Math.ceil(list.length/10)); designPage=Math.min(designPage,pages);
+      const rows=list.slice((designPage-1)*10,designPage*10).map(d=>{const a=analyzeDesign(d);const status=d.sent_to_purchasing?'Purchase requested':a.totalShort>0?'Stock shortage':'Stock available';return `<tr><td><b>${esc(d.name)}</b><small>${esc(d.id)} · ${esc(d.category)}</small></td><td>${d.items.length}</td><td>${pill(a.totalShort>0||d.sent_to_purchasing?'warn':'ok',status)}</td><td><button class="sm pri" data-dreview="${esc(d.id)}">Review</button></td></tr>`;}).join('');
+      $('#ds-table',wrap).innerHTML=table(['Project','Material lines','Availability','Action'],rows,dres.error?'Design projects could not be loaded.':'No projects in this stage.');
+      $('#ds-page',wrap).textContent=`${list.length} projects · Page ${designPage} of ${pages}`; $('[data-dprev]',wrap).disabled=designPage<=1; $('[data-dnext]',wrap).disabled=designPage>=pages;
+    }
+    $('#ds-search',wrap).value=designSearch; $('#ds-stage',wrap).value=designStage;
+    $('#ds-search',wrap).oninput=e=>{designSearch=e.target.value;designPage=1;drawDesigns();}; $('#ds-stage',wrap).onchange=e=>{designStage=e.target.value;designPage=1;drawDesigns();};
+    $('[data-dprev]',wrap).onclick=()=>{designPage--;drawDesigns();}; $('[data-dnext]',wrap).onclick=()=>{designPage++;drawDesigns();}; drawDesigns();
     const find = id => reqs.find(x => String(x.id) === String(id));
-    const findD = id => designs.find(x => String(x.id) === String(id));
-    on(wrap, 'click', '[data-open]', el => { const r = find(el.dataset.open); if (r) openRequisition(r, root); });
-    on(wrap, 'click', '[data-accept]', el => { const r = find(el.dataset.accept); if (r) acceptRequisition(r, root, false); });
-    on(wrap, 'click', '[data-decline-row]', el => { const r = find(el.dataset.declineRow); if (r) declineRequisition(r, root, false); });
-
-    on(wrap, 'click', '[data-dcheck]', async el => {
-      const d = findD(el.dataset.dcheck);
-      if (!d) return;
-      const ok = await confirmBox('Confirm stock for this project?',
-        `Confirm that Inventory has every product for "${d.name}"? Marketing will see it as available. Materials are released later through a requisition.`,
-        'Stock is available', false);
-      if (!ok) return;
-      const done = await call('inventory_design_check', { p_design: String(d.id), p_available: true });
-      if (done) toast('Project confirmed. Marketing was updated.');
-      await loadData();
-      viewRequisition(root);
+    on(wrap,'click','[data-open]',el=>{const r=find(el.dataset.open);if(r)openRequisition(r,root);});
+    on(wrap,'click','[data-dreview]',el=>{
+      const d=designs.find(x=>String(x.id)===el.dataset.dreview); if(!d)return;
+      const a=analyzeDesign(d), short=a.totalShort>0;
+      const m=modal(`<h2>Project Material Review</h2><p class="mut">${esc(d.id)} · ${esc(d.name)}</p><div class="card"><b>Project information</b><p>Marketing &amp; Design · Admin approved</p><p>Material check: ${esc(d.inventory_check)}</p></div>${a.lines.map(L=>`<div class="card"><b>${esc(L.it.material_name)}</b><div class="grid g3"><div><small>Required</small><div class="big">${num(L.it.qty)}</div></div><div><small>On hand</small><div class="big">${num(L.onHand)}</div></div><div><small>Shortage</small><div class="big">${num(L.shortage)}</div></div></div><small>${esc(L.it.unit)}</small></div>`).join('')}<div class="card"><b>Next action</b><p>${d.sent_to_purchasing?'A purchase request has already been submitted. Check Purchasing &amp; Deliveries.':short?'Request purchasing for missing materials. This does not reject the project.':'Confirm current material availability. This does not reserve or release stock.'}</p>${!d.sent_to_purchasing&&d.items.length&&short?'<button class="pri" data-project-buy>Request Shortage Purchasing</button>':''}${!short&&d.items.length&&d.inventory_check==='Waiting'?'<button class="pri" data-project-check>Confirm Materials Available</button>':''}</div><p class="mut">Physical release still requires a departmental requisition. Reservations are not yet implemented.</p><div class="acts"><button data-close>Close</button></div>`,true);
+      const act=async(b,buy)=>{b.disabled=true;const ok=await actionDialog(buy?'Request shortage purchasing?':'Confirm materials available?',buy?'Create purchase requests for missing materials of '+d.id+'. No stock is deducted.':'Record current availability for '+d.id+'. No stock is reserved or deducted.',buy?'Submit Request':'Confirm Availability');if(!ok){b.disabled=false;return;}const done=await call(buy?'inventory_project_request_shortage':'inventory_design_check',buy?{p_design:String(d.id)}:{p_design:String(d.id),p_available:true});if(done){closeModal();await loadData();viewRequisition(root);}else b.disabled=false;};
+      const buy=$('[data-project-buy]',m), check=$('[data-project-check]',m);if(buy)buy.onclick=()=>act(buy,true);if(check)check.onclick=()=>act(check,false);
     });
-
-    on(wrap, 'click', '[data-ddecline]', async el => {
-      const d = findD(el.dataset.ddecline);
-      if (!d) return;
-      const ok = await confirmBox('Decline this project?',
-        `There is not enough stock for "${d.name}". After declining, you can send the shortage to Purchasing.`,
-        'Decline', true);
-      if (!ok) return;
-      const done = await call('inventory_design_check', { p_design: String(d.id), p_available: false });
-      if (done) toast('Project declined. You can now send it to Purchasing.');
-      await loadData();
-      viewRequisition(root);
-    });
-
-    on(wrap, 'click', '[data-dsend]', async el => {
-      const d = findD(el.dataset.dsend);
-      if (!d) return;
-      const ok = await confirmBox('Send to Purchasing?',
-        `Send the missing products of "${d.name}" to the Purchasing department? You can follow them in the Delivery menu.`,
-        'Send to Purchasing', false);
-      if (!ok) return;
-      const done = await call('inventory_design_to_purchasing', { p_design: String(d.id) });
-      if (done) toast('Shortage sent to Purchasing.');
-      await loadData();
-      viewRequisition(root);
-    });
-
     if (openId) { const r = find(openId); if (r) openRequisition(r, root); }
   }
 
-  /* ACCEPT: confirms availability, releases every remaining material and deducts it from Products */
-  async function acceptRequisition(r, root, fromModal) {
-    const analysis = analyzeReq(r);
-    const { lines, totalBlock } = analysis;
-    if (totalBlock > 0) return toast(blockReason(analysis));
-
-    const toRelease = lines.filter(L => L.remaining > 0);
-    if (!toRelease.length) return toast('Nothing is left to release for this request.');
-
-    const summary = toRelease.map(L => `${num(L.remaining)} ${L.it.unit} ${L.it.material_name}`).join(', ');
-    const ok = await confirmBox('Accept requisition?',
-      `Accepting ${r.id} will release ${summary} to ${REQ_DEPT} and deduct it from Inventory stock.`,
-      'Accept & deduct stock', false);
-    if (!ok) { if (fromModal) openRequisition(r, root); return; }
-
-    if (!r.inventory_confirmed) {
-      const { error } = await sb.rpc('rw_inventory_confirm', { p_req: r.id });
-      if (error) { toast(error.message); await loadData(); return viewRequisition(root, fromModal ? r.id : undefined); }
-    }
-
-    const payload = toRelease.map(L => ({ item_id: Number(L.it.id), qty: L.remaining }));
-    const { data: res, error: relErr } = await sb.rpc('rw_release_items',
-      { p_req: r.id, p_lines: payload, p_request_key: newKey() });
-
-    if (relErr) {
-      toast('Availability was confirmed, but the release failed: ' + relErr.message);
-    } else {
-      toast(res && res.duplicate ? 'Already released' : 'Request accepted. Stock was deducted from Products.');
-    }
-    await loadData();
-    viewRequisition(root, relErr ? r.id : undefined);
-  }
-
-  /* DECLINE: only when stock is short. Unlocks "Request Purchasing" */
-  async function declineRequisition(r, root, fromModal) {
-    const ok = await confirmBox('Decline requisition?',
-      (blockReason(analyzeReq(r)) || 'This request cannot be fulfilled from the current stock.') + ' After declining, you can send the shortage to the Purchasing department.',
-      'Decline', true);
-    if (!ok) { if (fromModal) openRequisition(r, root); return; }
-
-    const done = await call('inventory_decline_requisition', { p_req: String(r.id), p_reason: 'Insufficient stock' });
-    if (done) toast('Requisition declined. You can now request purchasing.');
-    await loadData();
-    viewRequisition(root, r.id);
-  }
-
+  /* Requisition action panel: validation is performed only when an action is confirmed. */
   function openRequisition(r, root) {
-    const key = newKey();
-    const canAct = r.status === 'Approved' || r.status === 'Partial';
-    const declined = isDeclined(r);
-    const analysis = analyzeReq(r);
-    const { lines, totalBlock } = analysis;
-    const why = blockReason(analysis);
-
-    const myPurchases = state.purchases.filter(x => String(x.requisition_id) === String(r.id));
-    const prFor = L => myPurchases.find(x =>
-      String(x.item_name).toLowerCase() === String(L.it.material_name).toLowerCase() && isOpenReq(x));
-
-    const rows = lines.map(L => {
-      const pr = prFor(L);
-      let action = '';
-      if (pr) action = stagePill(pr);
-      else if (canAct && L.need > 0 && (declined || r.inventory_confirmed)) {
-        action = `<button type="button" class="sm pri" data-fwd="${L.it.id}">Request Purchasing</button>`;
-      }
-      return `<tr>
-        <td><b>${esc(L.it.material_name)}</b><small>${esc(L.it.sku || 'No SKU')}</small></td>
-        <td class="r">${num(L.it.qty)} ${esc(L.it.unit)}</td>
-        <td class="r">${num(L.it.released)}</td>
-        <td class="r">${num(L.remaining)}</td>
-        <td class="r">${L.p ? num(L.onHand) : '—'}</td>
-        <td class="r">${L.p ? num(L.minLevel) : '—'}</td>
-        <td class="r">${L.need > 0 ? pill('bad', num(L.need)) : pill('ok', '0')}</td>
-        <td class="r">${canAct && r.inventory_confirmed && L.canRelease > 0
-          ? `<input type="number" class="rel" data-item="${L.it.id}" min="0" max="${L.canRelease}" step="any" value="${L.canRelease}" style="width:90px">` : '—'}</td>
-        <td>${action}</td>
-      </tr>`;
-    }).join('');
-
-    let hint = '';
-    if (canAct && !r.inventory_confirmed) {
-      if (declined && totalBlock > 0) hint = why + ' It was declined. Use Request Purchasing for the short items and follow them in the Delivery menu. After the delivery is added to Products, you can accept this request.';
-      else if (totalBlock > 0) hint = why + ' Decline this request to send the shortage to the Purchasing department.';
-      else hint = 'Stock is enough for every material and stays at or above the minimum level. Accept to release everything and deduct it from stock.';
+    let key = newKey();
+    const canAct = ['Approved', 'Partial'].includes(r.status);
+    const { lines } = analyzeReq(r);
+    const purchases = state.purchases.filter(x => String(x.requisition_id) === String(r.id));
+    const existing = L => purchases.find(x => String(x.item_name).toLowerCase() === String(L.it.material_name).toLowerCase() && isOpenReq(x));
+    const fully = r.status === 'Completed';
+    const partial = lines.some(L=>Number(L.it.released)>0);
+    const shortage = lines.some(L=>L.shortage>0);
+    const m = modal(`<div class="rq-detail">
+      <div class="rq-panel-head"><div><h2>Requisition Details</h2><span class="mut">${esc(r.id)} · Marketing & Design</span></div>${pill(fully?'ok':shortage?'warn':'ok',r.status==='Rejected'?'Declined':fully?'Fully Fulfilled':shortage?'Insufficient stock':'Stock available')}</div>
+      <section class="rq-section"><h3>Request information</h3>${r.status==='Rejected'?`<p class="rq-bad">${esc(r.remarks||'Declined')}</p>`:''}<div class="kv"><span>Request title</span><span>${esc(r.project)}</span></div><div class="kv"><span>Purpose</span><span>${esc(r.reason)}</span></div><div class="kv"><span>Required date</span><span>${fdate(r.needed_by)}</span></div><div class="kv"><span>Admin approval</span><span class="rq-ok">Approved</span></div></section>
+      ${lines.map(L=>{const id=esc(L.it.id), unit=esc(L.it.unit), pct=L.remaining>0?100*L.canRelease/L.remaining:100;return `<section class="rq-section"><h3>${esc(L.it.material_name)}</h3><span class="mut">${esc(L.it.sku||'')}</span><div class="rq-quantities"><div><small>Requested</small><strong>${num(L.it.qty)}</strong></div><div><small>Available stock</small><strong class="rq-ok">${num(L.onHand)}</strong></div><div><small>Stock shortage</small><strong class="rq-bad">${num(L.shortage)}</strong></div></div><div class="rq-progress"><i style="width:${pct}%"></i></div><p class="mut">${num(L.canRelease)} of ${num(L.remaining)} outstanding ${unit} currently available.</p><p class="rq-explanation">${L.remaining<=0?'This item is fully released.':L.shortage>0?'Partial fulfillment available. Release available stock now or wait until missing items arrive.':'Available stock can fulfill the remaining request.'}</p></section>
+      <section class="rq-section" data-release-section="${id}"><h3>Stock release</h3>${canAct&&L.canRelease>0?`<label for="rq-qty-${id}">Quantity to release (maximum ${num(L.canRelease)} ${unit})</label><input id="rq-qty-${id}" type="number" class="rel" data-item="${id}" min="0" max="${L.canRelease}" step="any" value="${L.canRelease}">`:''}<div class="rq-summary"><div class="kv"><span>Previously released</span><span>${num(L.it.released)} ${unit}</span></div><div class="kv"><span>Release quantity</span><span data-preview="qty">0</span></div><div class="kv"><span>Remaining requisition</span><span data-preview="remaining">${num(L.remaining)}</span></div><div class="kv"><span>Stock after release</span><span data-preview="stock">${num(L.onHand)}</span></div><div class="kv"><span>Replenishment threshold</span><span>${num(L.minLevel)} ${unit}</span></div><p class="rq-warning" data-preview="warning" hidden>Stock will fall below the replenishment threshold. Release is still allowed.</p></div>${canAct&&L.canRelease>0?`<button class="pri rq-full" data-release="${id}">Release items</button>`:`<p class="mut">${L.remaining<=0?'Fully Released':'Release unavailable'}</p>`}</section>
+      ${L.need>0||existing(L)?`<section class="rq-section"><h3>Shortage purchasing</h3>${existing(L)?`<p>${esc(existing(L).code)} · ${esc(stageOf(existing(L)).label)}</p>`:`<p>An additional ${num(L.need)} ${unit} are needed to fulfill this requisition.</p>${canAct?`<button class="rq-full rq-outline" data-fwd="${id}">Request Purchase — ${num(L.need)} ${unit}</button><p class="mut">Forward the shortage to Procurement for purchasing arrangements.</p>`:''}`}</section>`:''}`;}).join('')}
+      <section class="rq-section"><h3>Requisition progress</h3><ol class="rq-timeline"><li class="done">Requisition submitted</li><li class="done">Requisition approved</li><li class="${partial?'done':''}">${fully?'Stock fully released':partial?'Stock partially released':'Stock release pending'}</li><li class="${purchases.some(isOpenReq)?'current':''}">${purchases.some(isOpenReq)?'Awaiting purchasing / delivery':shortage?'Shortage purchasing needed':'No current stock shortage'}</li><li class="${fully?'done':''}">Fully fulfilled</li></ol></section>
+      <div class="rq-panel-head">${canAct&&!purchases.some(isOpenReq)?`<button class="rq-decline" data-decline>${partial?'Decline Remaining Quantity':'Decline Requisition'}</button>`:'<span></span>'}<button data-close>Close</button></div></div>`, true);
+    function updatePreview(){
+      for(const L of lines){const section=[...m.querySelectorAll('[data-release-section]')].find(e=>e.dataset.releaseSection===String(L.it.id));const input=section.querySelector('input.rel');const raw=input?Number(input.value):0;const valid=Number.isFinite(raw)&&raw>0&&raw<=L.canRelease;const q=valid?raw:0;const unit=L.it.unit||'';for(const [name,value] of [['qty',q],['remaining',L.remaining-q],['stock',L.onHand-q]]) section.querySelector(`[data-preview="${name}"]`).textContent=`${num(value)} ${unit}`;section.querySelector('[data-preview="warning"]').hidden=!(L.onHand-q<L.minLevel);const btn=section.querySelector('[data-release]');if(btn){btn.disabled=!valid;btn.textContent=!valid?'Release unavailable':q<L.remaining?`Partially Release ${num(q)} ${unit}`:Number(L.it.released)>0?`Release Remaining ${num(q)} ${unit}`:`Release All ${num(q)} ${unit}`;}}
     }
-
-    const m = modal(`
-      <h2>${esc(r.id)} · ${esc(r.project)}</h2>
-      <p class="mut">${esc(r.reason)} · Needed by ${fdate(r.needed_by)}</p>
-      ${table(['Material', '#Requested', '#Released', '#Remaining', '#On hand', '#Min. level', '#Shortage', '#Release now', ''], rows)}
-      ${myPurchases.length
-        ? `<p class="mut">Purchasing: ${myPurchases.map(x =>
-            `${esc(x.code)} (${num(x.qty)} ${esc(x.unit)} ${esc(x.item_name)}, ${esc(stageOf(x).label)})`).join('; ')}</p>` : ''}
-      ${hint ? `<p class="hint">${esc(hint)}</p>` : ''}
-      <p class="acts">
-        <button type="button" data-close>Close</button>
-        ${canAct && !r.inventory_confirmed && totalBlock > 0 && !declined ? '<button type="button" class="dng" data-decline>Decline (cannot be accepted)</button>' : ''}
-        ${canAct && !r.inventory_confirmed && totalBlock === 0 ? '<button type="button" class="pri" data-accept>Accept &amp; deduct stock</button>' : ''}
-        ${canAct && r.inventory_confirmed ? '<button type="button" class="pri" data-release>Release selected</button>' : ''}
-      </p>`, true);
-
-    on(m, 'click', '[data-accept]', () => { closeModal(); acceptRequisition(r, root, true); });
-    on(m, 'click', '[data-decline]', () => { closeModal(); declineRequisition(r, root, true); });
-
-    /* Manual release of chosen quantities (for requests that were already confirmed) */
-    on(m, 'click', '[data-release]', async el => {
-      const payload = [];
-      m.querySelectorAll('input.rel').forEach(i => {
-        const q = Number(i.value);
-        if (q > 0) payload.push({ item_id: Number(i.dataset.item), qty: q });
-      });
-      if (!payload.length) return toast('Enter a quantity to release.');
-      for (const l of payload) {
-        const L = lines.find(x => x.it.id === l.item_id);
-        if (l.qty > L.canRelease) return toast(`${L.it.material_name}: only ${num(L.canRelease)} can be released now.`);
-      }
-      el.disabled = true;
-      const { data: res, error } = await sb.rpc('rw_release_items',
-        { p_req: r.id, p_lines: payload, p_request_key: key });
-      if (error) { el.disabled = false; return toast(error.message); }
-      closeModal();
-      toast(res && res.duplicate ? 'Already released' : 'Stock released');
-      await loadData();
-      viewRequisition(root);
-    });
-
-    on(m, 'click', '[data-fwd]', async el => {
+    m.addEventListener('input',updatePreview); updatePreview();
+    let busy = false;
+    async function validate() {
+      if (r.inventory_confirmed) return true;
+      const ok = await call('rw_inventory_confirm', { p_req: r.id });
+      if (ok) r.inventory_confirmed = true;
+      return ok;
+    }
+    async function refresh() { closeModal(); await loadData(); await viewRequisition(root, r.id); }
+    async function run(action) {
+      if (busy) return;
+      busy = true;
+      m.querySelectorAll('button').forEach(b => b.disabled = true);
+      try { await action(); } catch (e) { toast(e.message || String(e)); }
+      finally { busy = false; m.querySelectorAll('button').forEach(b => b.disabled = false); updatePreview(); }
+    }
+    on(m, 'click', '[data-release]', el => run(async () => {
+      const L = lines.find(x => String(x.it.id) === el.dataset.release);
+      const input = [...m.querySelectorAll('input.rel')].find(i => i.dataset.item === el.dataset.release);
+      const qty = Number(input?.value);
+      if (!L || !Number.isFinite(qty) || qty <= 0 || qty > L.canRelease) return toast('Enter a valid available quantity.');
+      if (!await actionDialog('Confirm stock release?', `Release ${num(qty)} ${L.it.unit} of ${L.it.material_name} to Marketing. Remaining request: ${num(L.remaining-qty)}. Stock after release: ${num(L.onHand-qty)}.`, 'Confirm Release')) return;
+      if (!await validate()) return;
+      const { data, error } = await sb.rpc('rw_release_items', { p_req: r.id, p_lines: [{item_id: Number(L.it.id), qty}], p_request_key: key });
+      if (error) return toast(error.message);
+      toast(data && data.duplicate ? 'Already released' : 'Stock released');
+      await refresh();
+    }));
+    on(m, 'click', '[data-fwd]', el => run(async () => {
       const L = lines.find(x => String(x.it.id) === el.dataset.fwd);
-      if (!L) return;
-      closeModal();
-      const ok = await confirmBox('Request purchasing?',
-        `Send a purchase request for ${num(L.need)} ${L.it.unit} of ${L.it.material_name} to the Purchasing department? It will show that it came from ${REQ_DEPT}.`,
-        'Request Purchasing', false);
-      if (!ok) return viewRequisition(root, r.id);
-      const done = await call('inventory_create_purchase_request', {
-        p_source: 'requisition',
-        p_sku: L.it.sku || null,
-        p_item_name: L.it.material_name,
-        p_unit: L.it.unit,
-        p_qty: L.need,
-        p_origin_department: REQ_DEPT,
-        p_requisition_id: String(r.id),
-        p_inventory_decision: declined ? 'Rejected' : 'Accepted',
-        p_notes: `Requisition ${r.id} · ${r.project}`
-      });
-      if (done) toast('Purchase request sent to Purchasing');
-      await loadData();
-      viewRequisition(root, r.id);
-    });
+      if (!L || L.need <= 0 || existing(L)) return;
+      if (!await actionDialog('Request shortage purchasing?', `Forward ${num(L.need)} ${L.it.unit} of ${L.it.material_name} for ${r.id}. This creates a purchase request, not a purchase order.`, 'Submit Request')) return;
+      if (!await validate()) return;
+      const done = await call('inventory_create_purchase_request', {p_source:'requisition', p_sku:L.it.sku || null, p_item_name:L.it.material_name, p_unit:L.it.unit, p_qty:L.need, p_origin_department:REQ_DEPT, p_requisition_id:String(r.id), p_inventory_decision:'Accepted', p_notes:`Requisition ${r.id} · ${r.project}`});
+      if (done) { toast('Purchase request sent to Procurement'); await refresh(); }
+    }));
+    on(m, 'click', '[data-decline]', () => run(async () => {
+      const reason = await actionDialog(partial?'Decline remaining quantity?':'Decline requisition?', `The requesting department will receive the reason. Previously released stock is preserved.`, 'Confirm Decline', true);
+      if (!reason || !reason.trim()) return;
+      if (await call('inventory_decline_requisition', {p_req:r.id, p_reason:reason.trim()})) { toast('Requisition declined; Marketing notified'); await refresh(); }
+    }));
   }
 
   /* ---------------------------------------------------------------------
@@ -1095,10 +885,10 @@
         <input id="pr-qty" type="number" min="0" step="any" value="${suggest}" required>
         <label for="pr-notes">Notes (optional)</label>
         <textarea id="pr-notes" rows="3"></textarea>
-        <div class="hint">This request is from the Inventory Department. It is sent to the Admin first, then to Procurement. Follow its status in the Delivery menu: Pending for purchase, Purchasing, Purchase completed.</div>
+        <div class="hint">This request is from the Inventory Department. It is sent to Procurement for purchasing and Finance budget approval. Follow its status in the Delivery menu: Pending for purchase, Purchasing, Purchase completed.</div>
         <p class="acts" style="margin-top:16px">
           <button type="button" data-close>Cancel</button>
-          <button type="submit" class="pri" id="pr-save">Submit to admin</button>
+          <button type="submit" class="pri" id="pr-save">Send to Procurement</button>
         </p>
       </form>`);
 

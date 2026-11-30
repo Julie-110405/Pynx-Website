@@ -42,6 +42,7 @@ let view = 'dashboard';
 let tab = 'Purchase Requests';
 let q = '';
 let curReq = null;
+let prTab='To Prepare', prPage=1, prSource='All sources';
 
 const D = {
     suppliers: [],
@@ -128,16 +129,13 @@ async function guard(allowed) {
     return true;
 }
 
-async function logout() {
-    await sb.auth.signOut();
-    location.href = LOGIN_URL;
-}
+function logout(){prConfirm('Log out?','You will return to the login page.',async()=>{await sb.auth.signOut();location.href=LOGIN_URL;});}
 
 // DATA LOADING
 
 async function load() {
     const [
-        su, pr, po, dl, dc, mr, lr, iv
+        su, pr, po, dl, dc, mr, lr, iv, ipr
     ] = await Promise.all([
         get('suppliers', '*', 'id', true),
         get('purchase_requests', '*, suppliers(name)', 'id', true),
@@ -146,10 +144,11 @@ async function load() {
         get('delivery_discrepancies', '*, deliveries(code, suppliers(name))', 'id', true),
         get('marketing_requisitions', '*', 'created_at', true),
         get('logistics_requisitions', '*', 'created_at', true),
-        get('inventory_products', '*', 'name', true)
+        get('inventory_products', '*', 'name', true),
+        get('inventory_purchase_requests', '*', 'id', true)
     ]);
 
-    if ([su, pr, po, dl, dc, mr, lr, iv].includes(null)) {
+    if ([su, pr, po, dl, dc, mr, lr, iv, ipr].includes(null)) {
         toast('Some data could not load. Check the browser console.');
     }
 
@@ -162,7 +161,7 @@ async function load() {
         status: x.status
     }));
 
-    D.prs = (pr || []).map(x => ({
+    if (pr !== null) D.prs = pr.map(x => ({
         id: x.code,
         _id: x.id,
         item: x.item,
@@ -170,7 +169,7 @@ async function load() {
         supplier: x.suppliers?.name || '',
         supplier_id: x.supplier_id,
         cost: x.est_cost,
-        status: x.status
+        status: x.status, finance: x.finance_status, prepared: x.procurement_submitted_at, expected: x.procurement_expected_date, notes: x.procurement_notes, remarks: x.finance_remarks, sku: x.product_sku, ref: x.requisition_id || (x.logistics_requisition_id ? `Logistics #${x.logistics_requisition_id}` : (ipr || []).find(i=>i.id===x.inventory_request_id)?.design_id || `Inventory #${x.inventory_request_id || "—"}`), source: x.requisition_id || x.logistics_requisition_id ? "Departmental requisition" : (ipr || []).find(i=>i.id===x.inventory_request_id)?.design_id ? "Project materials" : x.inventory_request_id ? "Stock replenishment" : "Unlinked / legacy"
     }));
 
     D.pos = (po || []).map(x => ({
@@ -240,21 +239,26 @@ async function load() {
 
 const VIEWS = [
     ['dashboard', '▦', 'Dashboard'],
-    ['requisition', '▤', 'Requisition'],
-    ['inventory', '▣', 'Inventory'],
-    ['purchasing', '▥', 'Purchasing'],
-    ['delivery', '▧', 'Delivery']
+    ['requisition', '▤', 'Purchase Requests'],
+    ['inventory', '▣', 'Stock Reference'],
+    ['purchasing', '▥', 'Purchase Orders'],
+    ['suppliers', '▤', 'Suppliers'],
+    ['delivery', '▧', 'Delivery Tracking']
 ];
 
 function go(v, t) {
     view = v;
+    if(v==='purchasing') t='Purchase Orders';
+    if(v==='suppliers') t='Suppliers';
 
     if (t) {
         tab = t;
     }
 
     q = '';
+    if (v === 'requisition') { prPage = 1; prSource = 'All sources'; }
     render();
+    refreshProcurement();
 }
 
 // NOTIFICATIONS
@@ -315,135 +319,26 @@ const search = placeholder => `
 
 // DASHBOARD
 
-function dashboard() {
-    const pending = D.prs.filter(p => p.status === 'Pending').length;
-
-    return `
-        <h1>Welcome to Procurement!</h1>
-        <p class="sub">Purchasing and supplier overview</p>
-
-        <div class="grid g4">
-
-            <div class="card">
-                <div class="mut">Purchase Requests</div>
-                <div class="big">${D.prs.length}</div>
-                <div class="mut">Total requests</div>
-            </div>
-
-            <div class="card">
-                <div class="mut">Pending Approvals</div>
-                <div class="big">${pending}</div>
-                <div class="mut">Awaiting Admin</div>
-            </div>
-
-            <div class="card">
-                <div class="mut">Active Purchase Orders</div>
-                <div class="big">${D.pos.length}</div>
-                <div class="mut">Currently processing</div>
-            </div>
-
-            <div class="card">
-                <div class="mut">Pending Deliveries</div>
-                <div class="big">${pendDel()}</div>
-                <div class="mut">Awaiting arrival</div>
-            </div>
-
-        </div>
-
-        <div class="grid g2">
-
-            <div class="card">
-                <h2>Quick Actions</h2>
-
-                <div class="row">
-                    <span>
-                        <b>Create Purchase Request</b><br>
-                        <span class="mut">Prepare a new purchase request</span>
-                    </span>
-                    <button class="pri sm" onclick="newPR()">Create</button>
-                </div>
-
-                <div class="row">
-                    <span>
-                        <b>Manage Suppliers</b><br>
-                        <span class="mut">View and update supplier records</span>
-                    </span>
-                    <button class="sm" onclick="go('purchasing','Suppliers')">Open</button>
-                </div>
-
-                <div class="row">
-                    <span>
-                        <b>Create Purchase Order</b><br>
-                        <span class="mut">From an approved purchase request</span>
-                    </span>
-                    <button class="sm" onclick="go('purchasing','Purchase Orders')">Open</button>
-                </div>
-            </div>
-
-            <div class="card">
-                <h2>Recent Purchase Requests</h2>
-
-                ${D.prs.map(p => `
-                    <div class="row">
-                        <span>
-                            <b>${esc(p.item)}</b><br>
-                            <span class="mut">${esc(p.id)} · ${p.qty} units</span>
-                        </span>
-                        ${pill(p.status)}
-                    </div>
-                `).join('')}
-            </div>
-
-        </div>
-
-        <div class="card">
-            <h2>Supplier and Delivery Updates</h2>
-
-            <div class="row">
-                <span>${pendDel()} deliveries are on the way or delayed.</span>
-                <button class="sm" onclick="go('delivery')">View</button>
-            </div>
-
-            <div class="row">
-                <span>${D.disc.filter(d => d.status === 'Open').length} discrepancy awaiting supplier response.</span>
-                <button class="sm" onclick="go('delivery','Discrepancies')">View</button>
-            </div>
-        </div>
-    `;
+const stage = p => p.status==='Pending' ? (p.prepared?'Awaiting Finance':'To Prepare') : p.status==='Approved' && p.finance==='Approved' ? 'Ready to Order' : p.status==='Rejected' ? 'Needs Revision' : 'History';
+const stages=['To Prepare','Awaiting Finance','Ready to Order','Needs Revision','History'];
+const unit = p => D.inv.find(i=>i.id===p.sku)?.unit || 'units';
+function openQueue(t){prTab=t;prPage=1;go('requisition');}
+function dashboard(){
+ const tasks=D.prs.filter(p=>['To Prepare','Ready to Order','Needs Revision'].includes(stage(p)));
+ return `<h1>Procurement Dashboard</h1><p class="sub">Manage purchasing requirements and supplier orders.</p><div class="grid g4">${stages.slice(0,4).map(t=>`<div class="card"><div class="mut">${t}</div><div class="big">${D.prs.filter(p=>stage(p)===t).length}</div><button class="sm" onclick="openQueue('${t}')">View details</button></div>`).join('')}</div><div class="grid g2"><div class="card"><h2>Needs Your Attention</h2>${tasks.slice(0,5).map(p=>`<div class="row"><span><b>${esc(p.id)} · ${esc(p.item)}</b><br><span class="mut">${p.qty} ${esc(unit(p))} · ${esc(p.ref)} · ${stage(p)}</span></span><button class="sm pri" onclick="reviewPR(${p._id})">Review</button></div>`).join('')||'<p class="mut">No requests need action.</p>'}</div><div class="card"><h2>Purchasing Overview</h2><div class="row">Awaiting Finance <b>${peso(D.prs.filter(p=>stage(p)==='Awaiting Finance').reduce((a,p)=>a+Number(p.cost||0),0))}</b></div><div class="row">Ready to order <b>${peso(D.prs.filter(p=>stage(p)==='Ready to Order').reduce((a,p)=>a+Number(p.cost||0),0))}</b></div><div class="row">Pending deliveries <b>${pendDel()}</b></div><div class="row">Open delivery issues <button class="sm" onclick="go('delivery','Discrepancies')">${D.disc.filter(d=>d.status==='Open').length} · View</button></div></div></div><div class="card"><h2>Recent Purchase Requests</h2>${table(['Reference','Item','Status'],D.prs.slice().reverse().slice(0,5).map(p=>`<tr><td>${esc(p.id)}</td><td>${esc(p.item)}</td><td>${stage(p)}</td></tr>`))}</div>`;
 }
-
-// REQUISITION
-
-function requisition() {
-    const approved = r => /approv/i.test(r.status);
-
-    const rows = D.reqs
-        .filter(has)
-        .map(r => `
-            <tr>
-                <td>${esc(r.id)}</td>
-                <td>${esc(r.item)}</td>
-                <td>${r.from}</td>
-                <td>${esc(r.needed)}</td>
-                <td>${pill(r.status)}</td>
-                <td class="r">
-                    ${approved(r)
-                        ? `<button class="sm pri" onclick="newPR('${esc(r.id)}')">Make purchase request</button>`
-                        : ''}
-                </td>
-            </tr>
-        `);
-
-    return `
-        <h1>Requisition</h1>
-        <p class="sub">Approved requisitions that need purchasing. Procurement acts as Purchasing Handler.</p>
-
-        <div class="card">
-            <div class="tools">${search('Search requisitions')}</div>
-            ${table(['ID', 'Request', 'Requested by', 'Needed by', 'Status', ''], rows)}
-        </div>
-    `;
+function requisition(){
+ const all=D.prs.filter(p=>stage(p)===prTab && has(p) && (prSource==='All sources'||p.source===prSource));
+ const pages=Math.max(1,Math.ceil(all.length/10));prPage=Math.min(prPage,pages);
+ return `<h1>Purchase Requests</h1><button onclick="refreshProcurement(true)">Refresh Requests</button><p class="sub">Review purchasing requirements forwarded by Inventory.</p><div class="grid g4">${stages.slice(0,3).map(t=>`<div class="card"><div class="mut">${t}</div><div class="big">${D.prs.filter(p=>stage(p)===t).length}</div></div>`).join('')}</div><div class="tabs">${stages.map(t=>`<button class="${t===prTab?'on':''}" onclick="prTab='${t}';prPage=1;render()">${t} (${D.prs.filter(p=>stage(p)===t).length})</button>`).join('')}</div><div class="card"><div class="tools">${search('Search purchase requests')}<select aria-label="Source" onchange="prSource=this.value;prPage=1;render()">${['All sources','Departmental requisition','Project materials','Stock replenishment','Unlinked / legacy'].map(t=>`<option ${t===prSource?'selected':''}>${t}</option>`).join('')}</select></div>${table(['Reference','Item','Quantity','Estimated cost','Status',''],all.slice((prPage-1)*10,prPage*10).map(p=>`<tr><td><b>${esc(p.id)}</b><br><span class="mut">${esc(p.ref)} · ${esc(p.source)}</span></td><td>${esc(p.item)}</td><td>${p.qty} ${esc(unit(p))}</td><td>${peso(p.cost)}</td><td>${stage(p)}</td><td><button class="sm pri" onclick="reviewPR(${p._id})">${stage(p)==='History'?'View':'Review'}</button></td></tr>`))}<div class="row"><span class="mut">${all.length} requests · Page ${prPage} of ${pages}</span><span><button class="sm" ${prPage===1?'disabled':''} onclick="prPage--;render()">Previous</button> <button class="sm" ${prPage===pages?'disabled':''} onclick="prPage++;render()">Next</button></span></div></div>`;
 }
+function reviewPR(id){
+ const p=D.prs.find(x=>x._id===id);if(!p)return;const t=stage(p), edit=['To Prepare','Needs Revision'].includes(t);
+ modal(`<h2>Review Purchase Request · ${esc(p.id)}</h2><p class="sub">${esc(p.source)} · ${esc(p.ref)}</p><div class="pr-summary"><b>${esc(p.item)}</b><div class="row">Quantity to purchase <b>${p.qty} ${esc(unit(p))}</b></div><div class="row">Status <b>${t}</b></div></div>${p.remarks?`<p class="pr-warning">Finance remarks: ${esc(p.remarks)}</p>`:''}${edit?`<label>Supplier *</label><select id="prepSupplier"><option value="">Choose supplier</option>${D.suppliers.filter(x=>x.status==='Active').map(x=>`<option value="${x._id}" ${x._id===p.supplier_id?'selected':''}>${esc(x.name)}</option>`).join('')}</select><label>Estimated unit price (₱) *</label><input id="prepPrice" type="number" min="0.01" step="0.01" value="${Number(p.cost||0)/Number(p.qty||1)}" oninput="document.getElementById('prepTotal').textContent=peso(Number(this.value)*${Number(p.qty)})"><label>Expected delivery date *</label><input id="prepDate" type="date" value="${esc(p.expected||'')}"><label>Quotation reference / Notes</label><textarea id="prepNotes" rows="3">${esc(p.notes||'')}</textarea><div class="row">Estimated total <b id="prepTotal">${peso(p.cost)}</b></div>`:`<div class="row">Supplier <b>${esc(p.supplier)}</b></div><div class="row">Estimated total <b>${peso(p.cost)}</b></div><div class="row">Expected delivery <b>${esc(p.expected||'Not recorded')}</b></div><p class="mut">${esc(p.notes||'')}</p>`}<div class="pr-actions"><button onclick="closeM()">Close</button>${edit?`<button onclick="preparePR(${id},false)">Save Draft</button><button class="pri" onclick="preparePR(${id},true)">Submit for Finance Approval</button>`:t==='Ready to Order'?`<button class="pri" onclick="confirmPO(${id})">Create Purchase Order</button>`:''}</div>`);
+}
+function preparePR(id,submit){const p=D.prs.find(x=>x._id===id), supplier=Number($('#prepSupplier').value), price=Number($('#prepPrice').value), expected=$('#prepDate').value, notes=$('#prepNotes').value.trim();if(!supplier||!Number.isFinite(price)||price<=0||!expected)return toast('Choose supplier, positive price and expected delivery date.');const total=Math.round(price*Number(p.qty)*100)/100; const run=async()=>{const {error}=await sb.rpc('procurement_prepare_request',{p_id:id,p_supplier:supplier,p_total:total,p_expected:expected,p_notes:notes,p_submit:submit});if(error)throw Error(error.message);await load();render();toast(submit?'Submitted to Finance.':'Draft saved.');};if(submit)prConfirm('Submit for Finance approval?',`${p.id} · ${p.qty} ${unit(p)} · ${peso(total)}`,run,()=>reviewPR(id));else prConfirm('Save purchasing draft?',`${p.id} · ${peso(total)}`,run,()=>reviewPR(id));}
+function prConfirm(title,detail,run,back=closeM){modal(`<h2>${esc(title)}</h2><div class="pr-summary">${esc(detail)}</div><div class="pr-actions"><button id="prCancel">Cancel</button><button class="pri" id="prConfirm">Confirm</button></div>`);$('#prCancel').onclick=back;$('#prConfirm').onclick=async()=>{const b=$('#prConfirm');b.disabled=true;$('#prCancel').disabled=true;try{await run();closeM();}catch(e){toast(e.message);b.disabled=false;$('#prCancel').disabled=false;}};}
+function confirmPO(id){const p=D.prs.find(x=>x._id===id);prConfirm('Issue purchase order?',`${p.id} · ${p.qty} ${unit(p)} · ${peso(p.cost)}`,async()=>{const {error}=await sb.rpc('rw_create_po',{p_pr_id:id,p_supplier_id:p.supplier_id,p_total:Number(p.cost),p_expected:p.expected||null});if(error)throw Error(error.message);await load();go('purchasing');toast('Purchase order created.');},()=>reviewPR(id));}
 
 // INVENTORY
 
@@ -461,16 +356,14 @@ function inventory() {
                     <td>${i.min}</td>
                     <td>${pill(status)}</td>
                     <td class="r">
-                        ${status !== 'In Stock'
-                            ? `<button class="sm" onclick="newPR('', '${esc(i.item)}')">Request restock</button>`
-                            : ''}
+                        <span class="mut">Inventory manages replenishment</span>
                     </td>
                 </tr>
             `;
         });
 
     return `
-        <h1>Inventory</h1>
+        <h1>Stock Reference</h1>
         <p class="sub">View-only stock levels. Procurement acts as Purchasing Coordinator.</p>
 
         <div class="card">
@@ -483,37 +376,10 @@ function inventory() {
 // PURCHASING
 
 function purchasing() {
-    const T = ['Purchase Requests', 'Purchase Orders', 'Suppliers'];
+    const T = [view==='suppliers'?'Suppliers':'Purchase Orders'];
+    tab=T[0];
 
     let body = '';
-
-    if (tab === 'Purchase Requests') {
-        body = `
-            <div class="tools">
-                ${search('Search purchase requests')}
-                <button class="pri" onclick="newPR()">New purchase request</button>
-            </div>
-        ` + table(
-            ['ID', 'Item', 'Qty', 'Supplier', 'Est. cost', 'Status', ''],
-            D.prs.filter(has).map(p => `
-                <tr>
-                    <td>${esc(p.id)}</td>
-                    <td>${esc(p.item)}</td>
-                    <td>${p.qty}</td>
-                    <td>${esc(p.supplier)}</td>
-                    <td>${peso(p.cost)}</td>
-                    <td>${pill(p.status)}</td>
-                    <td class="r">
-                        ${p.status === 'Approved'
-                            ? `<button class="sm pri" onclick="makePO('${esc(p.id)}')">Create PO</button>`
-                            : p.status === 'Pending'
-                                ? '<span class="mut">Waiting for Admin</span>'
-                                : ''}
-                    </td>
-                </tr>
-            `)
-        );
-    }
 
     if (tab === 'Purchase Orders') {
         body = `
@@ -558,8 +424,8 @@ function purchasing() {
     }
 
     return `
-        <h1>Purchasing</h1>
-        <p class="sub">Create requests, place orders, and manage suppliers.</p>
+        <h1>${tab}</h1>
+        <p class="sub">Manage official supplier orders and supplier records.</p>
 
         <div class="tabs">
             ${T.map(t => `
@@ -635,273 +501,6 @@ function delivery() {
 
 
 // CREATE PURCHASE REQUEST
-
-function newPR(reqId, item) {
-    const r = D.reqs.find(x => String(x.id) === String(reqId));
-    curReq = r ? r.id : null;
-
-    const products = D.inv;
-    const suppliers = D.suppliers.filter(x => x.status === 'Active');
-
-    const requestedItem = r ? r.item : (item || '');
-    const selectedProduct = products.find(p =>
-        p.id === requestedItem ||
-        p.item.toLowerCase() === String(requestedItem).toLowerCase()
-    );
-
-    modal(`
-        <h2>New purchase request</h2>
-
-        <div style="display:grid;gap:8px;margin-top:16px">
-
-            <label for="f1">Item / Product</label>
-            <select id="f1" onchange="updatePRFields()">
-                <option value="">Select a product</option>
-                ${products.map(p => `
-                    <option value="${esc(p.id)}"
-                        ${selectedProduct && selectedProduct.id === p.id ? 'selected' : ''}>
-                        ${esc(p.item)} (${esc(p.id)})
-                    </option>
-                `).join('')}
-            </select>
-
-            <label for="f2">Quantity</label>
-            <input id="f2" type="number" min="1"
-                value="${r && r.qty ? r.qty : 1}"
-                oninput="updatePRCost()">
-
-            <label for="f3">Supplier</label>
-            <select id="f3">
-                <option value="">Select supplier</option>
-                ${suppliers.map(s => `
-                    <option value="${s._id}">${esc(s.name)}</option>
-                `).join('')}
-            </select>
-
-            <label for="f4">Estimated Cost (₱)</label>
-            <input id="f4" type="number" min="0" value="0" readonly>
-
-        </div>
-
-        <div class="tools" style="margin-top:20px;justify-content:flex-end">
-            <button onclick="closeM()">Cancel</button>
-            <button class="pri" onclick="savePR()">Save request</button>
-        </div>
-    `);
-
-    updatePRFields();
-}
-
-function updatePRFields() {
-    const product = D.inv.find(p => p.id === $('#f1').value);
-
-    if (!product) {
-        $('#f3').value = '';
-        $('#f4').value = 0;
-        return;
-    }
-
-    const supplier = D.suppliers.find(s =>
-        s.status === 'Active' &&
-        s.name.trim().toLowerCase() ===
-        product.supplier.trim().toLowerCase()
-    );
-
-    $('#f3').value = supplier ? supplier._id : '';
-
-    updatePRCost();
-}
-
-function updatePRCost() {
-    const product = D.inv.find(p => p.id === $('#f1').value);
-    const qty = Number($('#f2').value);
-
-    $('#f4').value = product && qty > 0
-        ? (product.unitCost * qty).toFixed(2)
-        : 0;
-}
-
-
-
-// UPDATE PRODUCT, SUPPLIER AND COST
-
-function updatePRFields() {
-    const sku = $('#f1').value;
-
-    const product = D.inv.find(p => p.id === sku);
-
-    if (!product) {
-        $('#f3').value = '';
-        $('#f4').value = 0;
-        return;
-    }
-
-    // Automatically select the product's registered supplier
-    const matchingSupplier = D.suppliers.find(s =>
-        s.status === 'Active' &&
-        s.name.trim().toLowerCase() === product.supplier.trim().toLowerCase()
-    );
-
-    $('#f3').value = matchingSupplier ? matchingSupplier._id : '';
-
-    updatePRCost();
-}
-
-
-// AUTOMATIC COST COMPUTATION
-
-function updatePRCost() {
-    const sku = $('#f1').value;
-    const qty = Number($('#f2').value);
-
-    const product = D.inv.find(p => p.id === sku);
-
-    if (!product || qty < 1) {
-        $('#f4').value = 0;
-        return;
-    }
-
-    $('#f4').value = (product.unitCost * qty).toFixed(2);
-}
-
-
-// SAVE PURCHASE REQUEST
-
-async function savePR() {
-    const sku = $('#f1').value;
-    const product = D.inv.find(p => p.id === sku);
-
-    const qty = Number($('#f2').value);
-    const sid = Number($('#f3').value);
-
-    if (!product) {
-        toast('Please select a valid inventory product.');
-        return;
-    }
-
-    if (qty < 1) {
-        toast('Quantity must be at least 1.');
-        return;
-    }
-
-    if (!sid) {
-        toast('Please select an active supplier.');
-        return;
-    }
-
-    const row = {
-        item: product.item,
-        product_sku: product.id,
-        qty: qty,
-        supplier_id: sid,
-        est_cost: Number($('#f4').value) || 0,
-        created_by: ME.id
-    };
-
-    if (
-        curReq &&
-        D.reqs.some(r =>
-            String(r.id) === String(curReq) &&
-            r.from === 'Marketing'
-        )
-    ) {
-        row.requisition_id = curReq;
-    }
-
-    const { error } = await sb
-        .from('purchase_requests')
-        .insert(row);
-
-    if (error) {
-        console.error(error);
-        toast('Could not save: ' + error.message);
-        return;
-    }
-
-    closeM();
-    await load();
-    go('purchasing', 'Purchase Requests');
-
-    toast('Purchase request saved successfully!');
-}
-
-// CREATE PURCHASE ORDER AND DELIVERY
-
-
-async function makePO(id) {
-    const p = D.prs.find(x => String(x.id) === String(id));
-
-    if (!p) {
-        toast('Purchase request not found.');
-        return;
-    }
-
-    if (!p.supplier_id) {
-        toast('Please select a supplier first.');
-        return;
-    }
-
-    // STEP 1: CREATE PURCHASE ORDER
-    const { data: po, error: poError } = await sb
-        .from('purchase_orders')
-        .insert({
-            purchase_request_id: p._id,
-            supplier_id: p.supplier_id,
-            item: p.item,
-            qty: p.qty,
-            total: p.cost || 0,
-            created_by: ME.id
-        })
-        .select()
-        .single();
-
-    if (poError) {
-        console.error(poError);
-        toast('Could not create PO: ' + poError.message);
-        return;
-    }
-
-    // STEP 2: CREATE DELIVERY RECORD
-    const expectedDate = new Date();
-    expectedDate.setDate(expectedDate.getDate() + 7);
-
-    const delivery = {
-        purchase_order_id: po.id,
-        supplier_id: p.supplier_id,
-        items: `${p.item} x ${p.qty}`,
-        qty: p.qty,
-        expected_date: expectedDate.toISOString().slice(0, 10),
-        status: 'Pending'
-    };
-
-    const { error: deliveryError } = await sb
-        .from('deliveries')
-        .insert(delivery);
-
-    if (deliveryError) {
-        console.error(deliveryError);
-        toast('PO created, but delivery creation failed: ' + deliveryError.message);
-        return;
-    }
-
-    // STEP 3: UPDATE PURCHASE REQUEST
-    const { error: requestError } = await sb
-        .from('purchase_requests')
-        .update({ status: 'Ordered' })
-        .eq('id', p._id);
-
-    if (requestError) {
-        console.error(requestError);
-        toast('PO and delivery created, but request status update failed.');
-        return;
-    }
-
-    // STEP 4: REFRESH DASHBOARD
-    await load();
-    go('purchasing', 'Purchase Orders');
-
-    toast('Purchase Order created! Delivery sent to Logistics.');
-}
 
 // PURCHASE ORDER RECEIPT
 
@@ -1004,37 +603,7 @@ function resolveD(id) {
     `);
 }
 
-async function saveRes(id) {
-    const x = D.disc.find(d => String(d.id) === String(id));
-
-    if (!x) return;
-
-    const result = await sb
-        .from('delivery_discrepancies')
-        .update({
-            status: 'Resolved',
-            resolution: $('#v1').value,
-            resolved_by: ME.id,
-            resolved_at: new Date().toISOString()
-        })
-        .eq('id', x._id);
-
-    if (result.error) {
-        toast('Could not save: ' + result.error.message);
-        return;
-    }
-
-    await sb
-        .from('deliveries')
-        .update({ status: 'Completed' })
-        .eq('id', x.delId);
-
-    closeM();
-    await load();
-    render();
-
-    toast('Discrepancy resolved');
-}
+function saveRes(id){const x=D.disc.find(d=>String(d.id)===String(id));if(!x)return;const resolution=$('#v1').value;prConfirm('Confirm supplier resolution?',`${id} · ${resolution}`,async()=>{const {error}=await sb.rpc('rw_resolve_discrepancy',{p_id:x._id,p_resolution:resolution});if(error)throw Error(error.message);await load();render();toast('Discrepancy resolved.');},()=>resolveD(id));}
 
 // RENDER DASHBOARD
 
@@ -1063,6 +632,7 @@ function render(keep) {
         requisition,
         inventory,
         purchasing,
+        suppliers: purchasing,
         delivery
     };
 
@@ -1096,6 +666,21 @@ async function init() {
 
     await load();
     render();
+    setInterval(() => refreshProcurement(), 15000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshProcurement(); });
+    window.addEventListener("focus", () => refreshProcurement());
+}
+
+let refreshing = false;
+async function refreshProcurement(manual = false) {
+    if (!ME || refreshing || document.hidden || $("#layer").children.length) return;
+    if (!manual && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) return;
+    refreshing = true;
+    try {
+        await load();
+        if (!$("#layer").children.length && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || "")) render();
+    } catch (error) { console.error("Procurement refresh", error); toast("Unable to refresh purchasing records."); }
+    finally { refreshing = false; }
 }
 
 init();
