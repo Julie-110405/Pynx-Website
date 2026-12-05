@@ -1,7 +1,6 @@
 // Admin/admin_modules.js - PHYNX ERP Admin: live Dashboard, Inventory, Purchasing, Delivery,
 // Users, Finance, Documents and Reports.
-// Admin only MONITORS purchasing/finance. The one purchasing action Admin keeps is approving
-// Inventory restock requests (purchase_admin_decide). Budget approval belongs to Finance.
+// Admin monitors purchasing and finance. Budget approval belongs to Finance.
 // Security: everything here is limited by Supabase RLS; no keys, no service role.
 (function () {
   'use strict';
@@ -60,13 +59,13 @@
   const STOCK_LABEL = { In: 'In Stock', Low: 'Low Stock', Out: 'Out of Stock' };
   const STOCK_CLS = { In: 'approved', Low: 'pending', Out: 'rejected' };
   const INCOMING = ['Pending', 'Scheduled', 'Delayed'];
-  const ACTIVE_PO = ['Sent', 'Confirmed', 'Delayed'];
+  const ACTIVE_PO = ['Ordered', 'Sent', 'Confirmed', 'Delayed'];
   const on = (el, ev, fn) => { if (el) el.addEventListener(ev, fn); };
   const pct = (u, a) => a > 0 ? Math.round(u / a * 100) : (u > 0 ? 100 : 0);
   const barCls = p => p >= 90 ? 'danger' : p >= 75 ? 'warn' : 'ok';
 
   function csv(filename, headers, rows) {
-    const q = c => '"' + String(c ?? '').replace(/"/g, '""') + '"';
+    const q = c => { let v = String(c ?? ''); if (typeof c === 'string' && /^[\s]*[=+@-]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
     const text = [headers, ...rows].map(r => r.map(q).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a'); a.href = url; a.download = filename;
@@ -86,7 +85,7 @@
     [2, 3].forEach(i => { vals[i].textContent = '…'; });
     if (txBody) loading(txBody, 4);
     try {
-      const [prods, moves, pos, dels, discs, notes, pend, prs] = await Promise.all([
+      const results = await Promise.allSettled([
         get('inventory_products'),
         get('inventory_movements', '*', q => q.order('created_at', { ascending: false }).limit(10)),
         get('purchase_orders', '*', q => q.order('created_at', { ascending: false })),
@@ -94,8 +93,9 @@
         get('delivery_discrepancies', 'id,status'),
         get('marketing_notifications', 'message,created_at', q => q.order('created_at', { ascending: false }).limit(3)),
         get('requisition_workflow', 'id', q => q.eq('workflow_stage', 'Admin Review')),
-        get('purchase_requests', 'id,status', q => q.eq('status', 'Pending'))
+        get('purchase_requests', '*', q => q.eq('status', 'Pending'))
       ]);
+      const [prods, moves, pos, dels, discs, notes, pend, prs] = results.map(r=>r.status==='fulfilled'?r.value:[]);
       const act = prods.filter(p => !p.archived), pname = {}; prods.forEach(p => { pname[p.sku] = p; });
       const activePos = pos.filter(p => ACTIVE_PO.includes(p.status));
       const incoming = dels.filter(d => INCOMING.includes(d.status));
@@ -109,8 +109,8 @@
 
       const items = [];
       moves.forEach(m => { const p = pname[m.sku] || {}; items.push({ date: m.movement_date,
-        title: `Stock ${m.type === 'in' ? 'received' : 'released'}, ${m.ref_no}`, sub: `${p.name || m.sku}, ${num(m.qty)} ${p.unit || ''}`,
-        dept: 'Inventory', badge: badge(m.type === 'in' ? 'Received' : 'Released', m.type === 'in' ? 'approved' : 'pending') }); });
+        title: `Stock movement (${m.type}), ${m.ref_no}`, sub: `${p.name || m.sku}, ${num(m.qty)} ${p.unit || ''}`,
+        dept: 'Inventory', badge: badge(m.type === 'in' ? 'Stock-in' : 'Stock-out', m.type === 'in' ? 'approved' : 'pending') }); });
       pos.slice(0, 10).forEach(p => items.push({ date: p.order_date, title: `${p.code} ${String(p.status).toLowerCase()}`,
         sub: `${p.item}, ${num(p.qty)}`, dept: 'Procurement', badge: sbadge(p.status) }));
       dels.filter(d => d.received_date).slice(0, 10).forEach(d => items.push({ date: d.received_date, title: `${d.code} received`,
@@ -137,13 +137,20 @@
 
       const n = [];
       if (pend.length) n.push([`${pend.length} requisition${pend.length > 1 ? 's' : ''} need a decision`, 'Now']);
-      if (prs.length) n.push([`${prs.length} purchase request${prs.length > 1 ? 's are' : ' is'} waiting for Finance`, 'Budget validation']);
+      const submitted = prs.filter(p=>p.procurement_submitted_at && p.finance_status === 'Pending');
+      if (submitted.length) n.push([`${submitted.length} purchase request${submitted.length > 1 ? 's are' : ' is'} waiting for Finance`, 'Budget validation']);
       low.slice(0, 2).forEach(p => n.push([`${p.name} is below minimum stock`, `${num(p.qty)} ${p.unit} left`]));
       out.slice(0, 2).forEach(p => n.push([`${p.name} is out of stock`, 'Needs restocking']));
       if (delayed.length) n.push([`${delayed.length} deliver${delayed.length > 1 ? 'ies are' : 'y is'} delayed`, 'Check Delivery Monitoring']);
       const openD = discs.filter(d => d.status === 'Open').length;
       if (openD) n.push([`${openD} open delivery discrepanc${openD > 1 ? 'ies' : 'y'}`, 'Needs resolution']);
       notes.forEach(x => n.push([x.message, fd(x.created_at)]));
+      const failed = results.map((r,i)=>r.status==='rejected'?['Inventory','Movements','Orders','Deliveries','Discrepancies','Notifications','Requisitions','Purchase requests'][i]:null).filter(Boolean);
+      if(failed.length) n.unshift(['Unavailable data: '+failed.join(', '),'Refresh to retry']);
+      if(results[2].status==='rejected') {vals[2].textContent='–';foots[2].textContent='Unavailable';}
+      if(results[3].status==='rejected') {vals[3].textContent='–';foots[3].textContent='Unavailable';}
+      if(results[0].status==='rejected') $('.panel-body',side[0]).textContent='Inventory unavailable';
+      if(results[3].status==='rejected') $('.panel-body',side[1]).textContent='Delivery data unavailable';
       $('.list', side[2]).innerHTML = n.length
         ? n.slice(0, 7).map(x => `<li><div>${esc(x[0])}<small>${esc(x[1])}</small></div></li>`).join('')
         : '<li><div>No notifications.</div></li>';
@@ -222,12 +229,12 @@
       });
       prs.filter(p => !usedPr.has(p.id)).forEach(p => {
         purRows.push({ pr: p.code, po: '–', supplier: sname[p.supplier_id] || '–', item: p.item, qty: p.qty,
-          cost: p.est_cost, date: String(p.created_at).slice(0, 10), status: p.status, isPo: false });
+          cost: p.est_cost, date: String(p.created_at).slice(0, 10), status: p.status === 'Pending' ? (p.procurement_submitted_at ? 'Awaiting Finance' : 'To Prepare') : p.status, isPo: false });
       });
 
       const open = pos.filter(o => ACTIVE_PO.includes(o.status));
-      metric(sec, 0, 'Purchase Requests', prs.length, `${prs.filter(p => p.status === 'Pending').length} awaiting Finance`);
-      metric(sec, 1, 'Active Orders', open.length, 'Sent, confirmed or delayed');
+      metric(sec, 0, 'Purchase Requests', prs.length, `${prs.filter(p => p.status === 'Pending' && p.procurement_submitted_at).length} awaiting Finance`);
+      metric(sec, 1, 'Active Orders', open.length, 'Ordered, sent, confirmed or delayed');
       metric(sec, 2, 'Open Order Value', peso(open.reduce((s, o) => s + Number(o.total), 0)), 'Total of active orders');
       metric(sec, 3, 'Cancelled', pos.filter(o => o.status === 'Cancelled').length, 'Purchase orders');
 
@@ -236,7 +243,7 @@
       fillSelect(sels[1], 'All statuses', [...new Set(purRows.map(r => r.status))].sort());
       drawPurchasing();
     } catch (e) { fail(tb, 8, e); }
-    loadRestock();
+
   }
 
   function drawPurchasing() {
@@ -251,38 +258,6 @@
       <td>${r.isPo ? sbadge(r.status) : prBadge(r.status)}</td></tr>`).join('')
       : msgRow(8, 'No purchase requests or orders found.', 'empty-msg');
   }
-
-  // Admin step for Inventory restock requests (low-stock products not tied to a requisition)
-  async function loadRestock() {
-    const sec = $('#purchasing');
-    let box = $('#pur-restock', sec);
-    if (!box) { box = document.createElement('div'); box.id = 'pur-restock'; box.className = 'panel'; sec.appendChild(box); }
-    try {
-      const rows = await get('inventory_purchase_requests', '*', q => q.eq('status', 'Pending Admin').order('created_at'));
-      if (!rows.length) { box.innerHTML = ''; box.style.display = 'none'; return; }
-      box.style.display = '';
-      box.innerHTML = `<div class="panel-head"><div><h2>Restock requests awaiting Admin approval</h2>
-        <div class="panel-sub">Low-stock requests from Inventory. After you approve, Finance validates the budget, then Procurement orders.</div></div></div>
-        <div class="table-wrap"><table><thead><tr><th>REFERENCE</th><th>ITEM</th><th>QTY</th><th>FROM</th><th>NOTES</th><th>ACTIONS</th></tr></thead><tbody>` +
-        rows.map(r => `<tr><td class="primary-cell">${esc(r.code)}</td><td>${esc(r.item_name)}</td><td>${num(r.qty)} ${esc(r.unit)}</td>
-          <td>${esc(r.origin_department)}</td><td>${esc(r.notes || '–')}</td>
-          <td><div class="row-actions"><button type="button" class="mini approve" data-ipr="approve" data-id="${r.id}">Approve</button>
-          <button type="button" class="mini reject" data-ipr="reject" data-id="${r.id}">Reject</button></div></td></tr>`).join('') +
-        '</tbody></table></div>';
-    } catch (e) { console.warn('restock panel', e); box.innerHTML = ''; box.style.display = 'none'; }
-  }
-
-  on($('#purchasing'), 'click', async e => {
-    const b = e.target.closest('[data-ipr]'); if (!b) return;
-    const approve = b.dataset.ipr === 'approve';
-    let note = '';
-    if (!approve) { note = (prompt('Reason for rejecting this restock request?') || '').trim(); if (note.length < 3) { alert('Enter a reason.'); return; } }
-    else if (!confirm('Approve this restock request? It will go to Finance for budget validation.')) return;
-    b.disabled = true;
-    const { error } = await sb.rpc('purchase_admin_decide', { p_id: Number(b.dataset.id), p_approve: approve, p_note: note });
-    if (error) { alert('Could not save: ' + error.message); b.disabled = false; return; }
-    loadPurchasing();
-  });
 
   // =====================================================================
   // DELIVERY MONITORING
@@ -302,7 +277,7 @@
       delRows = dels.map(d => ({
         code: d.code, supplier: sname[d.supplier_id] || '–', po: pcode[d.purchase_order_id] || '–', items: d.items || '–',
         qty: d.qty, expected: d.expected_date, received: d.received_date,
-        status: INCOMING.includes(d.status) && d.expected_date && d.expected_date < today ? 'Delayed' : d.status }));
+        actual: d.actual_received_qty, accepted: d.accepted_qty, inspected: d.inspected_at, status: d.status === 'Received' && !d.inspected_at ? 'Awaiting Inspection' : INCOMING.includes(d.status) && d.expected_date && d.expected_date < today ? 'Delayed' : d.status }));
       const week = addDays(today, 6);
       const inc = dels.filter(d => INCOMING.includes(d.status));
       metric(sec, 0, 'Incoming', inc.length, 'Pending, scheduled or delayed');
@@ -329,7 +304,7 @@
     const list = delRows.filter(r => (!sels[0].value || r.supplier === sels[0].value) && (!sels[1].value || r.status === sels[1].value) &&
       (!q || [r.code, r.po, r.supplier, r.items].join(' ').toLowerCase().includes(q)));
     tb.innerHTML = list.length ? list.map(r => `<tr><td class="primary-cell">${esc(r.code)}</td><td>${esc(r.supplier)}</td><td>${esc(r.po)}</td>
-      <td>${esc(r.items)}</td><td>${r.qty == null ? '–' : num(r.qty)}</td><td>${fd(r.expected)}</td><td>${fd(r.received)}</td><td>${sbadge(r.status)}</td></tr>`).join('')
+      <td>${esc(r.items)}</td><td>${r.qty == null ? '–' : num(r.qty)}<div class="secondary-cell">Received: ${r.actual == null ? '–' : num(r.actual)} · Accepted: ${r.accepted == null ? '–' : num(r.accepted)}</div></td><td>${fd(r.expected)}</td><td>${fd(r.received)}</td><td>${sbadge(r.status)}</td></tr>`).join('')
       : msgRow(8, 'No deliveries found.', 'empty-msg');
   }
 
@@ -385,7 +360,7 @@
       const used = b => Number(b.expenses_total) + Number(b.po_committed);
       const allocated = cur.reduce((s, b) => s + Number(b.amount), 0), usedAmt = cur.reduce((s, b) => s + used(b), 0);
       const openPo = pc.filter(p => ACTIVE_PO.includes(p.po_status));
-      const waiting = prq.filter(p => p.status === 'Pending');
+      const waiting = prq.filter(p => p.status === 'Pending' && (p.procurement_submitted_at || p.finance_status === 'Pending' && Number(p.est_cost)>0));
       const unpaid = exp.filter(e => e.payment_status === 'Unpaid');
       const m = (l, v, f) => `<div class="metric"><div class="metric-top"><span>${esc(l)}</span></div><div class="metric-value">${esc(v)}</div><div class="metric-foot">${esc(f)}</div></div>`;
 
@@ -413,39 +388,59 @@
         (exp.length ? exp.slice(0, 15).map(e => `<tr><td class="primary-cell">${esc(e.code || '')}</td><td>${fd(e.expense_date)}</td><td>${esc(e.department)}</td><td>${esc(e.category)}</td>
           <td>${esc(e.description)}</td><td>${peso(e.amount)}</td><td>${badge(e.payment_status, e.payment_status === 'Paid' ? 'approved' : 'pending')}</td></tr>`).join('')
           : msgRow(7, 'No expenses recorded yet.', 'empty-msg')) + '</tbody></table></div></div>';
-    } catch (e) { console.error(e); wrap.innerHTML = `<div class="panel"><div class="panel-body error-msg">Could not load data: ${esc(e.message || e)}. If this is new, run 01_requisition_chain_fix.sql in Supabase.</div></div>`; }
+    } catch (e) { console.error(e); wrap.innerHTML = `<div class="panel"><div class="panel-body error-msg">Could not load data: ${esc(e.message || e)}. Refresh or contact the system administrator.</div></div>`; }
   }
 
   // =====================================================================
   // RECEIPTS AND DOCUMENTS
   // =====================================================================
   let docRows = [];
+  const docTypes = ['Requisitions','Purchase Orders','Purchase Order Receipts','Delivery Receipts','Discrepancies'];
   async function loadDocuments() {
     const sec = $('#documents'), tb = $('tbody', sec);
-    loading(tb, 4);
-    setHead($('table', sec), ['REFERENCE', 'TYPE', 'RELATED TO', 'DATE']);
-    try {
-      const [rc, pos, dels, discs, wf] = await Promise.all([get('receipts', '*', q => q.order('issued_at', { ascending: false })),
-        get('purchase_orders', 'id,code'), get('deliveries', 'id,code'), get('delivery_discrepancies', 'id'), get('requisition_workflow', 'id')]);
-      const pc = {}, dc = {}; pos.forEach(p => { pc[p.id] = p.code; }); dels.forEach(d => { dc[d.id] = d.code; });
-      docRows = rc.map(r => ({ ref: r.code, type: r.type === 'purchase_order' ? 'Purchase order receipt' : 'Delivery receipt',
-        rel: [pc[r.purchase_order_id], dc[r.delivery_id]].filter(Boolean).join(' / ') || '–', date: r.issued_at }));
-      const n1 = rc.filter(r => r.type === 'purchase_order').length, n2 = rc.filter(r => r.type === 'delivery').length;
-      $('.doc-cats', sec).innerHTML = `<div>Purchase order receipts<span>${n1} record${n1 === 1 ? '' : 's'}</span></div>
-        <div>Delivery receipts<span>${n2} record${n2 === 1 ? '' : 's'}</span></div>
-        <div>Delivery discrepancy reports<span>${discs.length} record${discs.length === 1 ? '' : 's'}</span></div>
-        <div>Requisition records<span>${wf.length} record${wf.length === 1 ? '' : 's'}</span></div>`;
-      fillSelect($$('.toolbar select', sec)[0], 'All categories', [...new Set(docRows.map(r => r.type))]);
-      const second = $$('.toolbar select', sec)[1]; if (second) second.style.display = 'none';
-      drawDocuments();
-    } catch (e) { fail(tb, 4, e); }
+    docRows = []; loading(tb, 5);
+    $('.doc-cats', sec).textContent = 'Loading records…';
+    const sources = await Promise.allSettled([get('v_admin_requisitions'), get('purchase_orders'), get('receipts'), get('deliveries'), get('delivery_discrepancies'), get('suppliers', 'id,name')]);
+    const [req, po, receipts, del, disc, suppliers] = sources.map(x => x.status === 'fulfilled' ? x.value : []);
+    const lookup = (rows, id, field = 'code') => rows.find(x => x.id === id)?.[field] || '–';
+    const add = (ref, type, rel, date, fields) => docRows.push({ref, type, rel, date, fields});
+    req.forEach(r => add(r.reference, 'Requisitions', r.department, r.submitted_at, [['Title',r.title],['Department',r.department],['Status',r.source_status || r.workflow_stage],['Reason',r.reason],['Items',itemsText(r)]]));
+    po.forEach(r => add(r.code,'Purchase Orders',lookup(suppliers,r.supplier_id,'name'),r.order_date,[['Supplier',lookup(suppliers,r.supplier_id,'name')],['Item',r.item],['Quantity',r.qty],['Total',r.total == null ? null : peso(r.total)],['Status',r.status]]));
+    receipts.forEach(r => { const d = del.find(x => x.id === r.delivery_id), p = po.find(x => x.id === r.purchase_order_id); add(r.code,r.type === 'purchase_order' ? 'Purchase Order Receipts' : 'Delivery Receipts',[p?.code,d?.code].filter(Boolean).join(' / ') || '–',r.issued_at,[['Purchase order',p?.code],['Delivery',d?.code],['Item',p?.item || d?.items],['Ordered quantity',p?.qty],['Actual received',d?.actual_received_qty],['Accepted quantity',d?.accepted_qty],['Damaged quantity',d?.damaged_qty],['Missing quantity',d?.missing_qty],['Supplier',lookup(suppliers,p?.supplier_id || d?.supplier_id,'name')],['Issued by (account ID)',r.issued_by],['Total',p?.total == null ? null : peso(p.total)]]); });
+    disc.forEach(r => add(r.code,'Discrepancies',lookup(del,r.delivery_id),r.created_at,[['Issue',r.issue],['Resolution',r.resolution],['Status',r.status]]));
+    docRows.sort((a,b) => String(b.date || '').localeCompare(String(a.date || '')));
+    const cat = $('.toolbar select',sec);
+    fillSelect(cat,'All categories',docTypes);
+    $('.doc-cats',sec).innerHTML = docTypes.map(t => `<button type="button" class="doc-category" data-type="${esc(t)}">${esc(t)}<span>${docRows.filter(r=>r.type===t).length} records</span></button>`).join('');
+    $$('.doc-category',sec).forEach(btn => btn.onclick = () => {cat.value = cat.value === btn.dataset.type ? '' : btn.dataset.type; drawDocuments();});
+    const failed = sources.map((x,i)=>x.status==='rejected' ? ['Requisitions','Purchase orders','Receipts','Deliveries','Discrepancies','Suppliers'][i] : null).filter(Boolean);
+    $('#doc-errors').textContent = failed.length ? 'Could not load: '+failed.join(', ')+'. Other available records are shown.' : '';
+    drawDocuments();
   }
   function drawDocuments() {
-    const sec = $('#documents'), tb = $('tbody', sec), cat = $$('.toolbar select', sec)[0];
-    const q = ($('.toolbar input', sec).value || '').trim().toLowerCase();
-    const list = docRows.filter(r => (!cat.value || r.type === cat.value) && (!q || (r.ref + r.rel).toLowerCase().includes(q)));
-    tb.innerHTML = list.length ? list.map(r => `<tr><td class="primary-cell">${esc(r.ref)}</td><td>${esc(r.type)}</td><td>${esc(r.rel)}</td><td>${fd(r.date)}</td></tr>`).join('')
-      : msgRow(4, 'No receipts found.', 'empty-msg');
+    const sec = $('#documents'), tb = $('tbody',sec), cat = $('.toolbar select',sec);
+    const q = $('.toolbar input',sec).value.trim().toLowerCase();
+    $$('.doc-category',sec).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.type===cat.value)));
+    const list = docRows.filter(r=>(!cat.value || r.type===cat.value) && (!q || [r.ref,r.rel,r.type].join(' ').toLowerCase().includes(q)));
+    tb.innerHTML = list.length ? list.map(r=>`<tr><td class="primary-cell">${esc(r.ref)}</td><td>${esc(r.type)}</td><td>${esc(r.rel)}</td><td>${fd(r.date)}</td><td><button class="button button-light" data-doc="${docRows.indexOf(r)}">View</button></td></tr>`).join('') : msgRow(5,'No matching documents.','empty-msg');
+    $$('[data-doc]',tb).forEach(b=>b.onclick=()=>viewDocument(docRows[Number(b.dataset.doc)]));
+  }
+  function printDocument(title, content, landscape = false) {
+    const w = window.open('', '_blank');
+    if (!w) { alert('Allow pop-ups to print this document.'); return; }
+    w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>@page{size:A4 ${landscape?'landscape':'portrait'};margin:15mm}body{font:12px Arial;color:#222;margin:20px}h1{font-size:26px;margin:0}h2{font-size:18px}table{border-collapse:collapse;width:100%;table-layout:auto}th,td{border-bottom:1px solid #bbb;padding:8px;text-align:left;overflow-wrap:anywhere}thead{display:table-header-group}tr{break-inside:avoid}p{white-space:pre-wrap;overflow-wrap:anywhere}.doc-meta{border-top:2px solid #222;border-bottom:1px solid #222;padding:10px 0}.doc-footer{margin-top:24px;border-top:1px solid #aaa;padding-top:10px;font-size:11px}</style></head><body>${content}</body></html>`);
+    w.document.close(); w.focus(); w.print();
+  }
+  function viewDocument(r) {
+    const dialog = document.createElement('dialog'); dialog.className='doc-dialog';
+    const titles = {'Requisitions':'Requisition Form','Purchase Orders':'Purchase Order','Purchase Order Receipts':'Purchase Order Record','Delivery Receipts':'Delivery Receiving Receipt','Discrepancies':'Delivery Discrepancy Report'};
+    const title = titles[r.type] || r.type;
+    const content = `<h1>PYNX</h1><p>Internal business transaction document</p><h2>${esc(title)}</h2><div class="doc-meta"><strong>Reference: ${esc(r.ref)}</strong><p>Date: ${esc(fd(r.date))} | Related to: ${esc(r.rel)}</p></div><table><thead><tr><th>Transaction details</th><th>Recorded value</th></tr></thead><tbody>${r.fields.map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v ?? 'Not recorded')}</td></tr>`).join('')}</tbody></table>`;
+    dialog.innerHTML = `<article>${content}</article><label for="print-remarks">Additional print remarks (optional)</label><textarea id="print-remarks" rows="3" maxlength="500" placeholder="Remarks for this printed copy only"></textarea><p class="note">Original transaction values are read-only. Remarks are not saved to the database. This is not a supplier tax invoice.</p><div class="actions"><button class="button button-light" data-close>Close</button><button class="button button-dark" data-print>Print / Save PDF</button></div>`;
+    document.body.appendChild(dialog); dialog.addEventListener('close',()=>dialog.remove());
+    $('[data-close]',dialog).onclick=()=>dialog.close();
+    $('[data-print]',dialog).onclick=()=>printDocument(r.ref,content+`<p><strong>Additional print remarks:</strong> ${esc($('#print-remarks',dialog).value || 'None')}</p><p class="doc-footer">System-generated internal copy. Printed ${esc(fd(todayIso()))}. Not a supplier tax invoice.</p>`);
+    dialog.showModal();
   }
 
   // =====================================================================
@@ -453,7 +448,7 @@
   // =====================================================================
   const REPORTS = ['requisition', 'inventory', 'purchasing', 'delivery', 'activity'];
   const rep = { type: 'requisition', result: { headers: [], rows: [] } };
-  const itemsText = r => (r.items || []).map(i => `${i.name}, ${num(i.qty)} ${i.unit}`).join('; ') || '–';
+  const itemsText = r => { let items = r.items; if (typeof items === 'string') { try { items = JSON.parse(items); } catch { return items; } } return Array.isArray(items) ? items.map(i => `${i.name || i.material_name || i.item || i.sku || 'Item'}, ${num(i.qty)} ${i.unit || ''}`).join('; ') || '–' : '–'; };
 
   async function buildReport(type) {
     if (type === 'requisition') {
@@ -476,8 +471,8 @@
     if (type === 'delivery') {
       const [d, pos, s] = await Promise.all([get('deliveries', '*', q => q.order('created_at', { ascending: false })), get('purchase_orders', 'id,code'), get('suppliers', 'id,name')]);
       const sn = {}, pc = {}; s.forEach(x => { sn[x.id] = x.name; }); pos.forEach(x => { pc[x.id] = x.code; });
-      return { headers: ['Delivery', 'Supplier', 'Purchase order', 'Items', 'Quantity', 'Expected', 'Received', 'Status'],
-        rows: d.map(x => ({ cells: [x.code, sn[x.supplier_id] || '–', pc[x.purchase_order_id] || '–', x.items || '–', x.qty ?? '–', fd(x.expected_date), fd(x.received_date), x.status], date: x.expected_date || String(x.created_at).slice(0, 10), dept: '', status: x.status })) };
+      return { headers: ['Delivery', 'Supplier', 'Purchase order', 'Items', 'Ordered qty', 'Received qty', 'Accepted qty', 'Damaged qty', 'Missing qty', 'Expected', 'Received date', 'Status'],
+        rows: d.map(x => ({ cells: [x.code, sn[x.supplier_id] || '–', pc[x.purchase_order_id] || '–', x.items || '–', x.qty ?? '–', x.actual_received_qty ?? '–', x.accepted_qty ?? '–', x.damaged_qty ?? '–', x.missing_qty ?? '–', fd(x.expected_date), fd(x.received_date), x.status], date: x.expected_date || String(x.created_at).slice(0, 10), dept: '', status: x.status })) };
     }
     if (type === 'activity') {
       const [ap, wf] = await Promise.all([get('requisition_approvals', '*', q => q.order('decided_at', { ascending: false })), get('requisition_workflow', 'id,reference,department')]);
@@ -488,12 +483,19 @@
     return { headers: [], rows: [], unavailable: true };
   }
 
+  let reportRun = 0;
   async function generateReport() {
     const sec = $('#reports'), tb = $('tbody', sec), [from, to] = $$('.toolbar input', sec), [dsel, ssel] = $$('.toolbar select', sec);
     const note = $('.note', sec);
+    const run = ++reportRun, type = rep.type;
+    rep.result = {headers: [], rows: []};
+    const actions = $$('.actions button', sec); actions.forEach(b=>b.disabled=true);
+    note.textContent = '';
+    if (from.value && to.value && from.value > to.value) { tb.innerHTML = msgRow(4,'End date must not precede start date.','error-msg'); return; }
     loading(tb, 4);
     try {
-      const res = await buildReport(rep.type);
+      const res = await buildReport(type);
+      if (run !== reportRun) return;
       if (res.unavailable) { setHead($('table', sec), ['REPORT']); tb.innerHTML = msgRow(1, 'This report is not available.', 'empty-msg'); rep.result = { headers: [], rows: [] }; return; }
       fillSelect(dsel, 'All departments', [...new Set(res.rows.map(r => r.dept).filter(Boolean))].sort());
       fillSelect(ssel, 'All statuses', [...new Set(res.rows.map(r => r.status).filter(Boolean))].sort());
@@ -503,21 +505,22 @@
       setHead($('table', sec), res.headers.map(h => esc(h.toUpperCase())));
       tb.innerHTML = list.length ? list.slice(0, 50).map(r => `<tr>${r.cells.map((c, i) => `<td${i === 0 ? ' class="primary-cell"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('')
         : msgRow(res.headers.length, 'No records match these filters.', 'empty-msg');
-      if (note) note.textContent = `${list.length} record${list.length === 1 ? '' : 's'} found. The preview shows the first 50 rows; Export CSV includes all of them. The department filter applies to requisition and approval reports.`;
-    } catch (e) { fail(tb, 4, e); }
+      if (note) note.textContent = `${list.length} record${list.length === 1 ? '' : 's'} found. The preview shows the first 50 rows; Export CSV includes all of them. The department filter applies to requisition and approval reports. Results are limited by the database API (inventory: up to 1,000 movements).`;
+      actions.forEach(b=>b.disabled=!list.length);
+    } catch (e) { if(run===reportRun) { fail(tb, 4, e); note.textContent='Report generation failed. Export disabled.'; } }
   }
   function bindReports() {
     const sec = $('#reports'), cards = $$('.doc-cats div', sec);
     cards.forEach((c, i) => {
       c.style.cursor = 'pointer';
-      c.addEventListener('click', () => { rep.type = REPORTS[i]; cards.forEach(x => { x.style.outline = ''; }); c.style.outline = '2px solid #111'; generateReport(); });
+      c.addEventListener('click', () => { rep.type = REPORTS[i]; $$('.toolbar select',sec).forEach(s=>s.value=''); cards.forEach(x => { x.style.outline = ''; }); c.style.outline = '2px solid #111'; generateReport(); });
     });
     cards[0].style.outline = '2px solid #111';
     $('.toolbar button', sec).addEventListener('click', generateReport);
     $$('.toolbar select', sec).forEach(s => s.addEventListener('change', generateReport));
     $$('.toolbar input', sec).forEach(s => s.addEventListener('change', generateReport));
     const [pr, ex] = $$('.actions button', sec);
-    on(pr, 'click', () => window.print());
+    on(pr, 'click', () => { if (!rep.result.rows.length) return; const title = cards[REPORTS.indexOf(rep.type)].firstChild.textContent.trim(); const [from,to] = $$('.toolbar input',sec); printDocument(title, `<h1>PYNX</h1><h2>${esc(title)}</h2><p>Period: ${esc(from.value || 'All dates')} to ${esc(to.value || 'Present')} | ${rep.result.rows.length} records</p><table><thead><tr>${rep.result.headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rep.result.rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table><p class="doc-footer">Generated ${esc(fd(todayIso()))}. Includes all retrieved matching records.</p>`,true); });
     on(ex, 'click', () => {
       if (!rep.result.rows.length) { alert('Nothing to export for this report.'); return; }
       csv(`phynx-${rep.type}-report-${todayIso()}.csv`, rep.result.headers, rep.result.rows);

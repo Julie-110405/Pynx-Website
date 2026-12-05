@@ -39,7 +39,7 @@
 
   const PO_CLS = { Sent: 'received', Confirmed: 'pending', Delayed: 'rejected', Received: 'approved', Cancelled: 'rejected' };
   const PR_CLS = { Pending: 'pending', Approved: 'approved', Ordered: 'received', Rejected: 'rejected' };
-  const PR_LABEL = { Pending: 'Awaiting Finance', Approved: 'Approved', Ordered: 'Ordered', Rejected: 'Rejected' };
+  const PR_LABEL = { Pending: 'Awaiting Finance', Approved: 'Finance Approved', Ordered: 'Ordered', Rejected: 'Rejected' };
   const badge = (map, s) => `<span class="status ${map[s] || ''}">${esc(s)}</span>`;
   const prBadge = s => `<span class="status ${PR_CLS[s] || ''}">${esc(PR_LABEL[s] || s)}</span>`;
   const metric = (label, value, foot) =>
@@ -66,11 +66,52 @@
   }
   $('#who-name').textContent = me.username;
   sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') location.replace(LOGIN); });
-  $('#logout').addEventListener('click', async e => {
+ $('#logout').addEventListener('click', e => {
     e.preventDefault();
-    try { await sb.auth.signOut(); } catch (err) { console.warn(err); }
-    location.href = LOGIN;
-  });
+
+    if (document.getElementById('logout-dialog')) return;
+
+    const dialog = document.createElement('dialog');
+    dialog.id = 'logout-dialog';
+
+    dialog.innerHTML = `
+        <h3>Log out?</h3>
+        <p>You will be returned to the login page.</p>
+
+        <div class="logout-actions">
+            <button type="button" data-cancel>Cancel</button>
+            <button type="button" data-confirm>Log out</button>
+        </div>
+        <p data-error hidden></p>
+    `;
+
+    document.body.appendChild(dialog);
+
+    dialog.addEventListener('close', () => dialog.remove());
+
+    dialog.querySelector('[data-cancel]').onclick = () => {
+        dialog.close();
+    };
+
+    dialog.querySelector('[data-confirm]').onclick = async () => {
+        const buttons = dialog.querySelectorAll('button');
+        buttons.forEach(b => b.disabled = true);
+
+        try {
+            const { error } = await sb.auth.signOut();
+            if (error) throw error;
+
+            location.replace(LOGIN);
+        } catch (err) {
+            const message = dialog.querySelector('[data-error]');
+            message.hidden = false;
+            message.textContent = 'Unable to log out. Please try again.';
+            buttons.forEach(b => b.disabled = false);
+        }
+    };
+
+    dialog.showModal();
+});
 
   /* ---------- data ---------- */
   const S = { budgets: [], expenses: [], pos: [], prs: [], prq: [] };
@@ -85,8 +126,8 @@
     ]);
     const errs = [['Budgets', b], ['Expenses', e], ['Purchase orders', c], ['Purchase requests', p], ['Budget approvals', q]]
       .filter(([, r]) => r.error).map(([n, r]) => `${n}: ${r.error.message}`);
-    notice(errs.length ? 'Some data could not be loaded (' + errs.join(' · ') + '). If this is the first time, run 07_finance.sql and 01_requisition_chain_fix.sql in Supabase.' : '');
-    if (errs.length) console.error(errs);
+    notice(errs.length ? 'Some data could not be loaded (' + errs.join(' · ') + '). Refresh after checking the connection.' : '');
+    if (errs.length) { console.error(errs); throw new Error(errs.join(' · ')); }
     S.budgets = b.data || [];
     S.expenses = e.data || [];
     S.pos = c.data || [];
@@ -111,12 +152,19 @@
     const unpaidSum = unpaid.reduce((a, e) => a + num(e.amount), 0);
     const waiting = pendingApprovals();
 
+    const recorded = cur.reduce((a,b)=>a+num(b.expenses_total),0);
+    const commitments = cur.reduce((a,b)=>a+num(b.po_committed),0);
     $('#dash-metrics').innerHTML =
-      metric('Total Budget', pesoWhole(budget), cur.length ? `${cur.length} active budget${cur.length > 1 ? 's' : ''}` : 'No budget set for today') +
-      metric('Budget Used', pesoWhole(usedAmt), budget ? `${pct(usedAmt, budget)}% of budget` : 'Expenses + open orders') +
-      metric('Remaining Budget', pesoWhole(remaining), budget ? `${Math.max(0, 100 - pct(usedAmt, budget))}% left` : '–') +
-      metric('Awaiting Approval', String(waiting.length), `${pesoWhole(waiting.reduce((a, x) => a + num(x.est_cost), 0))} estimated`) +
-      metric('Unpaid Expenses', pesoWhole(unpaidSum), `${unpaid.length} expense${unpaid.length === 1 ? '' : 's'}`);
+      metric('Allocated Budget', peso(budget), `${cur.length} active departmental budgets`) +
+      metric('Recorded Expenses', peso(recorded), 'Within active budget periods') +
+      metric('Outstanding Commitments', peso(commitments), 'Approved requests + remaining PO costs') +
+      metric('Available Budget', peso(remaining), remaining < 0 ? 'Over budget' : 'Available for new purchases');
+    if (remaining < 0) $('#dash-metrics').lastElementChild.classList.add('finance-over');
+    const approved = S.prq.filter(x=>x.status==='Approved' && x.finance_status==='Approved' && !S.pos.some(p=>String(p.pr_id)===String(x.id)&&p.po_status!=='Cancelled'));
+    $('#dash-breakdown').innerHTML = cur.length ? cur.map(b=>{
+      const p = pct(used(b),num(b.amount));
+      return `<div class="finance-breakdown"><b>${esc(b.department)}</b><div class="finance-line"><span>Allocated budget</span><strong>${peso(b.amount)}</strong></div><div class="finance-line"><span>Recorded expenses</span><strong>${peso(b.expenses_total)}</strong></div><div class="finance-line"><span>Outstanding commitments</span><strong>${peso(b.po_committed)}</strong></div><div class="finance-line"><span>Available budget</span><strong class="${num(b.amount)-used(b)<0?'negative':''}">${peso(num(b.amount)-used(b))}</strong></div><div class="bar ${barCls(p)}"><span style="width:${Math.max(0,Math.min(100,p))}%"></span></div><div class="secondary-cell">${p}% utilized${p>100?' · Over budget':''}</div></div>`;
+    }).join('') : '<div class="empty-msg">No active departmental budget.</div>';
 
     const keys = [];
     const now = new Date();
@@ -125,7 +173,7 @@
     const max = Math.max(...totals, 0);
     $('#dash-chart').innerHTML = max > 0
       ? keys.map((k, i) => `<div class="col${i === keys.length - 1 ? ' now' : ''}"><b>${compact(totals[i])}</b><i style="height:${Math.max(2, totals[i] / max * 100)}%"></i>${esc(new Date(k + '-01T00:00:00').toLocaleDateString('en-PH', { month: 'short' }))}</div>`).join('')
-      : '<div class="empty-msg" style="width:100%">No expenses recorded yet. Add one in Expense Management.</div>';
+      : '<div class="empty-msg" style="width:100%">No recorded expenses yet. Purchase commitments are shown in the budget breakdown above.</div>';
 
     $('#dash-util').innerHTML = cur.length
       ? cur.map(b => { const p = pct(used(b), num(b.amount));
@@ -142,11 +190,12 @@
 
     const alerts = [];
     if (waiting.length) alerts.push(`${waiting.length} purchase request${waiting.length > 1 ? 's' : ''} need${waiting.length > 1 ? '' : 's'} your budget approval.`);
+    if (approved.length) alerts.push(`${approved.length} approved purchase request(s) awaiting purchase orders.`);
     if (!cur.length) alerts.push('No budget has been set for the current period.');
     cur.forEach(b => { const p = pct(used(b), num(b.amount)); if (p >= 90) alerts.push(`${b.department} has used ${p}% of its budget.`); });
     S.pos.filter(p => p.po_status === 'Delayed').forEach(p => alerts.push(`${p.po_code} (${p.supplier || 'supplier'}) is delayed.`));
-    S.pos.filter(p => p.po_status === 'Received' && num(p.recorded_expenses) === 0).slice(0, 3)
-      .forEach(p => alerts.push(`${p.po_code} was received (${peso(p.total)}). No expense recorded for it yet.`));
+    S.pos.filter(p => p.po_status === 'Received' && num(p.total)-num(p.recorded_expenses)>0.005).slice(0, 3)
+      .forEach(p => alerts.push(`${p.po_code} was received (${peso(p.total)}). Unrecorded balance: ${peso(num(p.total)-num(p.recorded_expenses))}.`));
     if (unpaid.length) alerts.push(`${unpaid.length} unpaid expense${unpaid.length > 1 ? 's' : ''} totalling ${peso(unpaidSum)}.`);
     $('#dash-alerts').innerHTML = alerts.length ? alerts.slice(0, 6).map(a => `<li><div>${esc(a)}</div></li>`).join('')
       : '<li><div class="empty-msg">Nothing needs attention.</div></li>';
@@ -174,7 +223,7 @@
       const b = budgetFor(x.department);
       const left = b ? num(b.amount) - used(b) : null;
       const over = left != null && num(x.est_cost) > left;
-      const leftCell = left == null ? '<span class="mut">No budget set</span>'
+      const leftCell = x.status !== 'Pending' ? '<span class="mut">—</span>' : left == null ? '<span class="mut">No budget set</span>'
         : `<span class="${over ? 'negative' : ''}">${peso(left)}</span>${over ? '<div class="secondary-cell">Cost is above budget</div>' : ''}`;
       return `<tr>
         <td class="primary-cell">${esc(x.code)}<div class="secondary-cell">${fdate(x.created_at)}</div></td>
@@ -195,7 +244,7 @@
     const cost = num(x.est_cost);
     let budgetHtml;
     if (!b) {
-      budgetHtml = `<div class="budget-box"><b>${esc(x.department)}</b> has no budget covering today. Set one in Budget Monitoring first, or approve knowing it is unbudgeted.</div>`;
+      budgetHtml = `<div class="budget-box"><b>${esc(x.department)}</b> has no budget covering today. Set one in Budget Monitoring first, before approving.</div>`;
     } else {
       const left = num(b.amount) - used(b), after = left - cost;
       budgetHtml = `<div class="budget-box"><b>${esc(x.department)} budget</b> (${fdate(b.period_start)} – ${fdate(b.period_end)})<br>
@@ -221,12 +270,15 @@
       </div>`);
     $('[data-x]', m).onclick = closeModal;
     if (!pending) return;
+    const canApprove = !!(b && x.procurement_submitted_at && x.supplier && cost > 0 && cost <= num(b.amount)-used(b));
+    $('#a-ok', m).disabled = !canApprove;
     const run = async (decision, ev) => {
+      if (decision === 'Approved' && !canApprove) return toast('Valid submitted request and sufficient budget required.');
       const rem = $('#a-rem', m).value.trim();
       if (decision === 'Rejected' && rem.length < 5) return toast('Enter a rejection reason (at least 5 characters).');
       m.querySelectorAll('button').forEach(bt => { bt.disabled = true; });
       const { error } = await sb.rpc('rw_finance_decide', { p_pr_id: x.id, p_decision: decision, p_remarks: rem });
-      if (error) { m.querySelectorAll('button').forEach(bt => { bt.disabled = false; }); return toast(friendly(error)); }
+      if (error) { m.querySelectorAll('button').forEach(bt => { bt.disabled = false; }); $('#a-ok', m).disabled = !canApprove; return toast(friendly(error)); }
       afterSave(`${x.code} ${decision.toLowerCase()}.`);
     };
     $('#a-ok', m).onclick = ev => run('Approved', ev);
@@ -240,7 +292,7 @@
     const usedAmt = cur.reduce((a, b) => a + used(b), 0);
     $('#bud-metrics').innerHTML =
       metric('Total Allocated', pesoWhole(budget), cur.length ? 'Budgets covering today' : 'No active budget') +
-      metric('Budget Used', pesoWhole(usedAmt), 'Expenses + open purchase orders') +
+      metric('Budget Used', pesoWhole(usedAmt), 'Recorded expenses + outstanding commitments') +
       metric('Remaining', pesoWhole(budget - usedAmt), budget ? `${Math.max(0, 100 - pct(usedAmt, budget))}% left` : '–') +
       metric('Utilization', budget ? pct(usedAmt, budget) + '%' : '–', 'Overall, active budgets');
 
@@ -252,7 +304,7 @@
             <td>${fdate(b.period_start)} – ${fdate(b.period_end)}</td>
             <td class="amount">${peso(b.amount)}</td><td class="amount">${peso(b.expenses_total)}</td><td class="amount">${peso(b.po_committed)}</td>
             <td class="amount${rem < 0 ? ' negative' : ''}">${peso(rem)}</td>
-            <td><div class="bar ${barCls(p)}"><span style="width:${Math.min(100, p)}%"></span></div><div class="secondary-cell">${p}%${p >= 90 ? ' · near limit' : ''}</div></td>
+            <td><div class="bar ${barCls(p)}"><span style="width:${Math.min(100, p)}%"></span></div><div class="secondary-cell">${p}%${p > 100 ? ' · Over budget' : p === 100 ? ' · Fully utilized' : p >= 90 ? ' · Near limit' : ''}</div></td>
             <td><div class="row-actions"><button type="button" class="mini" data-act="edit-budget" data-id="${b.id}">Edit</button><button type="button" class="mini reject" data-act="del-budget" data-id="${b.id}">Delete</button></div></td></tr>`;
         }).join('')
       : '<tr><td colspan="8" class="empty-msg">No budgets yet. Press “Set budget” to allocate an amount to a department for a period.</td></tr>';
@@ -303,6 +355,9 @@
       if (!row.period_start || !row.period_end) return toast('Choose the period start and end dates.');
       if (row.period_end < row.period_start) return toast('The period end cannot be before the start.');
       if (!(row.amount >= 0) || $('#b-amount', m).value === '') return toast('Enter the allocated amount.');
+      if (S.budgets.some(x => String(x.id)!==String(b?.id) && x.department===row.department && x.period_start<=row.period_end && x.period_end>=row.period_start)) return toast('Budget periods cannot overlap.');
+      if (b && (row.department!==b.department || row.period_start!==b.period_start || row.period_end!==b.period_end) && used(b)>0) return toast('Keep the department and period of a utilized budget.');
+      if (b && row.amount<used(b)) return toast('Allocation cannot be below utilized budget.');
       ev.target.disabled = true;
       const res = b ? await sb.from('department_budgets').update(row).eq('id', b.id).select()
                     : await sb.from('department_budgets').insert(row).select();
@@ -317,6 +372,7 @@
 
   async function deleteBudget(id) {
     const b = S.budgets.find(x => String(x.id) === String(id));
+    if (b && used(b)>0) return toast('Cannot delete a utilized budget.');
     if (!b || !confirm(`Delete the ${b.department} budget for ${fdate(b.period_start)} – ${fdate(b.period_end)}? Recorded expenses are not affected.`)) return;
     const { data, error } = await sb.from('department_budgets').delete().eq('id', b.id).select();
     if (error || !data || !data.length) return toast(error ? friendly(error) : 'You do not have permission to delete budgets.');
@@ -361,7 +417,7 @@
   }
 
   function expenseModal() {
-    const pos = S.pos.filter(p => p.po_status !== 'Cancelled');
+    const pos = S.pos.filter(p => p.po_status !== 'Cancelled' && num(p.total)-num(p.recorded_expenses)>0.005);
     const m = openModal(`
       <h2>Add expense</h2>
       <label for="x-po">Linked purchase order (optional)</label>
@@ -387,12 +443,13 @@
 
     $('#x-po', m).addEventListener('change', () => {
       const p = pos.find(x => String(x.po_id) === $('#x-po', m).value);
-      if (!p) return;
+      $('#x-dept', m).disabled = !!p; $('#x-cat', m).disabled = !!p;
+      if (!p) { $('#x-amount', m).value=''; return; }
       $('#x-dept', m).value = DEPTS.includes(p.department) ? p.department : 'Procurement';
       $('#x-cat', m).value = 'Supplier Payment';
       if (!$('#x-desc', m).value.trim()) $('#x-desc', m).value = `${p.item} (${p.po_code})`;
       const balance = num(p.total) - num(p.recorded_expenses);
-      $('#x-amount', m).value = (balance > 0 ? balance : num(p.total)).toFixed(2);
+      $('#x-amount', m).value = Math.max(0,balance).toFixed(2);
     });
 
     $('#x-save', m).onclick = async ev => {
@@ -403,8 +460,13 @@
       if (row.description.length < 2) return toast('Describe the expense.');
       if (!(row.amount > 0)) return toast('Enter an amount greater than zero.');
       if (!row.expense_date) return toast('Choose the expense date.');
-      if (po && num(po.recorded_expenses) + row.amount > num(po.total) + 0.005 &&
-          !confirm(`${po.po_code} total is ${peso(po.total)} and ${peso(po.recorded_expenses)} is already recorded. Save this ${peso(row.amount)} anyway?`)) return;
+      if (po) {
+        const fresh = await sb.from('v_purchase_costs').select('*').eq('po_id',po.po_id).single();
+        if (fresh.error || !fresh.data) return toast('Cannot verify PO balance.');
+        const p = fresh.data;
+        if (p.po_status === 'Cancelled' || row.amount > num(p.total)-num(p.recorded_expenses)+0.00001) return toast('Amount exceeds remaining PO balance.');
+        row.department = p.department; row.category = 'Supplier Payment';
+      }
       ev.target.disabled = true;
       const { data, error } = await sb.from('expenses').insert(row).select();
       if (error || !data || !data.length) { ev.target.disabled = false; return toast(error ? friendly(error) : 'You do not have permission to add expenses.'); }
@@ -452,7 +514,7 @@
 
     $('#pr-body').innerHTML = S.prs.length
       ? S.prs.map(p => `<tr><td class="primary-cell">${esc(p.code)}</td><td>${esc(p.item)}</td><td>${num(p.qty)}</td>
-          <td>${esc(forLabel(p) || 'Restock')}</td><td class="amount">${peso(p.est_cost)}</td><td>${prBadge(p.status)}</td></tr>`).join('')
+          <td>${esc(forLabel(p) || 'Restock')}</td><td class="amount">${peso(p.est_cost)}</td><td>${(p.status === 'Pending' && !p.procurement_submitted_at ? '<span class="status pending">To Prepare</span>' : prBadge(p.status))}</td></tr>`).join('')
       : '<tr><td colspan="6" class="empty-msg">No purchase requests yet.</td></tr>';
   }
 
@@ -479,10 +541,10 @@
 
     if (type === 'budget') {
       const list = S.budgets.filter(b => (!from || b.period_end >= from) && (!to || b.period_start <= to));
-      return { head: ['Department', 'Period', 'Allocated', 'Expenses', 'PO committed', 'Remaining', 'Used'],
+      return { head: ['Department', 'Period', 'Allocated', 'Expenses', 'Committed purchases', 'Remaining', 'Used'],
                rows: list.map(b => [b.department, `${fdate(b.period_start)} – ${fdate(b.period_end)}`, num(b.amount), num(b.expenses_total),
                                     num(b.po_committed), num(b.amount) - used(b), pct(used(b), num(b.amount)) + '%']),
-               money: [2, 3, 4, 5], note: 'Used = recorded expenses + purchase orders with no expense recorded yet.', file: 'department-budgets' };
+               money: [2, 3, 4, 5], note: 'Used = recorded expenses + outstanding PO and approved PR commitments. Historical periods are recalculated from current records.', file: 'department-budgets' };
     }
 
     const list = S.pos.filter(p => p.po_status !== 'Cancelled' && inRange(p.order_date, from, to));
@@ -500,7 +562,7 @@
 
   function runReport() {
     const r = buildReport($('#rep-type').value);
-    if (!r) return;
+    if (!r) { lastReport=null; $('#rep-head').innerHTML=''; $('#rep-body').innerHTML=''; $('#rep-note').textContent='Invalid report filters.'; return; }
     lastReport = r;
     $('#rep-head').innerHTML = `<tr>${r.head.map((h, i) => `<th${r.money.includes(i) ? ' class="amount"' : ''}>${esc(h.toUpperCase())}</th>`).join('')}</tr>`;
     $('#rep-body').innerHTML = r.rows.length
@@ -513,7 +575,7 @@
 
   function exportCsv() {
     if (!lastReport || !lastReport.rows.length) return toast('Generate a report with data first.');
-    const q = c => '"' + String(c ?? '').replace(/"/g, '""') + '"';
+    const q = c => '"' + (typeof c==='string' && /^[=+@\-\t\r]/.test(c) ? "'"+c : String(c ?? '')).replace(/"/g, '""') + '"';
     const text = [lastReport.head, ...lastReport.rows].map(r => r.map(q).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['\ufeff' + text], { type: 'text/csv;charset=utf-8' }));
@@ -534,7 +596,12 @@
   $('#rep-run').addEventListener('click', runReport);
   $('#rep-type').addEventListener('change', runReport);
   $('#rep-csv').addEventListener('click', exportCsv);
-  $('#rep-print').addEventListener('click', () => window.print());
+  $('#rep-print').addEventListener('click', () => {
+    if (!lastReport || !lastReport.rows.length) return toast('Generate a report first.');
+    const w=window.open('','_blank'); if(!w) return toast('Allow popups to print.');
+    w.document.write('<!doctype html><html><head><title>PYNX Finance Report</title><style>body{font:12px Arial;padding:24px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #aaa;padding:8px;text-align:left}</style></head><body><h1>PYNX | Finance Report</h1><h2>'+esc(lastReport.file)+'</h2><p>'+esc(todayIso())+'</p><table>'+$('#rep-head').innerHTML+$('#rep-body').innerHTML+'</table><p>'+esc(lastReport.note)+'</p></body></html>'); w.document.close(); w.focus(); w.print();
+  });
+  ['#rep-from','#rep-to'].forEach(k=>$(k).addEventListener('change',runReport));
 
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-act]');

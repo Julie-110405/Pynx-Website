@@ -465,3 +465,106 @@ label {
 }
 
 .pr-summary{background:#f5f3ef;border-radius:12px;padding:16px;margin:12px 0}.pr-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:18px}.pr-warning{color:#b3392f;background:#faeae7;padding:12px;border-radius:10px}.modal label{display:block;margin:12px 0 5px}.modal textarea,.modal select,.modal input{width:100%;box-sizing:border-box}.pr-actions button:disabled{opacity:.5}
+
+/* Shared PYNX typography and responsive tables */
+body {font-family: Inter, "Segoe UI", system-ui, -apple-system, Arial, sans-serif;}
+h2 {font-size:22px;font-weight:400;} .big {font-size:32px;} .sub {line-height:1.5;}
+.nav a {font-size:14.5px;font-weight:600;} .nav a.logout {margin-top:12px;} .nav-icon {font-size:16px;opacity:.9;} .who {line-height:1.8;}
+.app {grid-template-columns:var(--sidebar-w) minmax(0,1fr);} main {padding-top:34px;} .card,.grid>* {min-width:0;}
+.g4 {grid-template-columns:repeat(4,minmax(0,1fr));} .g2 {grid-template-columns:repeat(2,minmax(0,1fr));}
+.tw {max-width:100%;overflow-x:auto;} .tw table {min-width:780px;table-layout:auto;} th,td {padding:12px;vertical-align:middle;} th.r,td.r {text-align:right;white-space:nowrap;} th.action-head {text-align:right;} td:last-child {white-space:nowrap;} .pill {white-space:nowrap;}
+textarea {font:inherit;border:1px solid var(--line);border-radius:var(--radius-field);padding:10px 12px;resize:vertical;} .modal .card {max-width:640px;} .rc {font-family:inherit;} button:disabled {opacity:.5;cursor:not-allowed;} .load-warning {padding:12px;background:var(--warnb);color:var(--warn);border-radius:10px;} button:focus-visible {outline:2px solid #555;}
+@media(max-width:1100px){.g4 {grid-template-columns:repeat(2,minmax(0,1fr));}.g2 {grid-template-columns:minmax(0,1fr);}}
+@media(max-width:800px){.app {grid-template-columns:minmax(0,1fr);} .nav a {font-size:13px;} .nav a.logout {margin-top:0;} main {padding:22px 14px 40px;} .logo {width:120px;}}
+@media(max-width:560px){.g4 {grid-template-columns:minmax(0,1fr);} .card {padding:16px;} .pr-actions button {flex:1 1 auto;}}
+@media print {body.printing-receipt .app {display:none!important;} body.printing-receipt .modal {position:static;display:block;padding:0;} body.printing-receipt .modal .card {max-width:none;max-height:none;overflow:visible;} }
+
+/* Procurement dialog and responsive refinements */
+.modal .card {position:relative;width:min(720px,100%);max-width:720px;max-height:85vh;overflow:auto;padding:24px;}
+.modal .card h2 {padding-right:36px;}
+.modal-close {position:absolute;right:14px;top:12px;font-size:22px;line-height:1;padding:5px 9px;}
+.modal .pr-actions {position:sticky;bottom:-24px;background:white;padding:12px 0;border-top:1px solid #e5e2dc;z-index:1;}
+.modal .row {gap:12px;flex-wrap:wrap;}
+.modal .row b {overflow-wrap:anywhere;}
+.tw th.r,.tw td.r {font-variant-numeric:tabular-nums;}
+@media(max-width:560px){.modal .card{padding:16px;max-height:90vh}.modal .pr-actions{bottom:-16px}.tools{flex-wrap:wrap}.tools input,.tools select{min-width:0;max-width:100%}}
+@media print{.modal-close{display:none!important}.modal .card{padding:0;max-height:none;overflow:visible}.modal .card h2{padding-right:0}}
+
+/* PYNX Standard Logout Confirmation */
+#logout-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(460px, calc(100% - 32px));
+    box-sizing: border-box;
+    padding: 22px;
+    border: none;
+    border-radius: 16px;
+    background: #fff;
+    color: #171717;
+    font-family: inherit;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .15);
+}
+
+#logout-dialog::backdrop {
+    background: rgba(0, 0, 0, .45);
+}
+
+#logout-dialog h3 {
+    margin: 0 0 12px;
+    font-size: 18px;
+    font-weight: 400;
+}
+
+#logout-dialog p {
+    margin: 0 0 14px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+#logout-dialog .logout-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+}
+
+#logout-dialog button {
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#logout-dialog [data-cancel] {
+    background: #fff;
+    color: #171717;
+    border: 1px solid #dedede;
+}
+
+#logout-dialog [data-confirm] {
+    background: #111;
+    color: #fff;
+    border: 1px solid #111;
+}
+
+#logout-dialog button:disabled {
+    opacity: .6;
+    cursor: wait;
+}
+
+#logout-dialog [data-error] {
+    color: #b42318;
+    margin-top: 12px;
+}
+
+/* Uniform PYNX Sidebar Logo */
+.sidebar .logo {
+    display: block;
+    width: 80px;
+    height: auto;
+    object-fit: contain;
+    margin: 0 auto 24px;
+}

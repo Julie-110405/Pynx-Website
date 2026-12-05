@@ -26,7 +26,7 @@
 
   const NAV = [
     { id: 'dashboard',   icon: '▦', label: 'Dashboard' },
-    { id: 'requisition', icon: '☰', label: 'Stock Requests' },
+    { id: 'requisition', icon: '☰', label: 'Requisition' },
     { id: 'products',    icon: '▤', label: 'Products & Materials' },
     { id: 'delivery',    icon: '▷', label: 'Purchasing & Deliveries' },
     { id: 'reports',     icon: '▥', label: 'Inventory Reports' }
@@ -296,6 +296,7 @@
       sb.channel('inventory-live')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_purchase_requests' }, softRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'marketing_requisitions' }, softRefresh)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'logistics_requisitions' }, softRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'marketing_designs' }, softRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'deliveries' }, softRefresh)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_products' }, softRefresh)
@@ -388,9 +389,9 @@
      DASHBOARD
      --------------------------------------------------------------------- */
   async function viewDashboard(root) {
-    const [requests, inspections] = await Promise.all([sb.from("marketing_requisitions").select("id,status,inventory_confirmed").in("status",["Approved","Partial"]),sb.from("deliveries").select("id",{count:"exact",head:true}).eq("status","Received")]);
+    const [requests, inspections, logistics] = await Promise.all([sb.from("marketing_requisitions").select("id,status,inventory_confirmed").in("status",["Approved","Partial"]),sb.from("deliveries").select("id",{count:"exact",head:true}).eq("status","Received"),sb.from("logistics_requisitions").select("id,code,status").in("status",["Approved","Partial"])]);
     if(!root.isConnected)return;
-    const pending=requests.data||[];
+    const pending=[...(requests.data||[]),...(logistics.data||[]).map(r=>({...r,id:r.code||r.id,inventory_confirmed:state.purchases.some(p=>p.requisition_id===`LOG:${r.id}`&&isOpenReq(p))}))];
     const act = activeProducts();
     const units = {}; act.forEach(p=>{const u=p.unit||'unspecified';units[u]=(units[u]||0)+Number(p.qty);});
     const outCount=act.filter(p=>statusOf(p)==='Out').length;
@@ -409,7 +410,7 @@
 
     root.innerHTML = `
       ${head('Welcome to Inventory!', new Date().toLocaleDateString(CFG.locale, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }))}
-      <div class="grid g4">${[['Requests to Review',requests.error?'—':pending.filter(r=>r.status==='Approved'&&!r.inventory_confirmed).length,'requisition'],['Pending Fulfillment',requests.error?'—':pending.filter(r=>r.status==='Partial'||r.inventory_confirmed).length,'requisition'],['Awaiting Inspection',inspections.error?'—':inspections.count,'delivery'],['Stock Alerts',alerts.length,'products']].map(([label,count,target])=>`<div class="card"><div class="mut">${label}</div><div class="big">${count}</div><button data-go="${target}">View details →</button></div>`).join('')}</div>
+      <div class="grid g4">${[['Requests to Review',(requests.error||logistics.error)?'—':pending.filter(r=>r.status==='Approved'&&!r.inventory_confirmed).length,'requisition'],['Pending Fulfillment',(requests.error||logistics.error)?'—':pending.filter(r=>r.status==='Partial'||r.inventory_confirmed).length,'requisition'],['Awaiting Inspection',inspections.error?'—':inspections.count,'delivery'],['Stock Alerts',alerts.length,'products']].map(([label,count,target])=>`<div class="card"><div class="mut">${label}</div><div class="big">${count}</div><button data-go="${target}">View details →</button></div>`).join('')}</div>
       <div class="grid g2"><div class="card"><h2>Needs Your Attention</h2>${alerts.slice(0,5).map(p=>`<div class="row"><span>${esc(p.name)}</span><span>${num(p.qty)} ${esc(p.unit)} ${statusPill(p)}</span></div>`).join('')||'<p class="mut">No stock alerts.</p>'}${pending.filter(r=>r.status==='Partial').slice(0,5).map(r=>`<div class="row"><b>${esc(r.id)}</b><span>Partially fulfilled</span></div>`).join('')}<p class="mut">${state.purchases.filter(isOpenReq).length} open purchasing requests</p></div><div class="card"><h2>Stock Overview</h2><div class="row"><span>Registered items</span><b>${act.length}</b></div><div class="row"><span>Out of stock</span><b>${outCount}</b></div>${Object.entries(units).map(([u,q])=>`<div class="row"><span>Stock in ${esc(u)}</span><b>${num(q)}</b></div>`).join('')}</div></div>
       <div class="card">
         <h2>Recent Inventory Activity</h2>
@@ -433,7 +434,7 @@
     }
     drawRows();
     $('#dash-q', root).addEventListener('input', drawRows);
-    on(root, 'click', '[data-go]', el => go(el.dataset.go));
+    on(root, 'click', '[data-go]', el => {if(el.dataset.go==='delivery')dv.tab='deliveries';go(el.dataset.go);});
   }
 
   /* ---------------------------------------------------------------------
@@ -501,9 +502,13 @@
     }
 
     const reqs = (data || []).map(r => ({
-      ...r, items: (r.marketing_requisition_items || []).sort((a, b) => a.id - b.id)
+      ...r, source:"marketing", ref:r.id, items: (r.marketing_requisition_items || []).sort((a, b) => a.id - b.id)
     }));
 
+    const lr = await sb.from('logistics_requisitions').select('id,code,purpose,reason,needed_by,status,remarks,logistics_requisition_items(id,sku,item,unit,qty,released)').in('status',['Approved','Partial','Completed','Rejected']);
+    if(lr.error){root.innerHTML=head('Requisition')+`<div class="card">${esc(lr.error.message)}</div>`;return;}
+    reqs.push(...(lr.data||[]).map(r=>({...r,source:'logistics',ref:r.code||String(r.id),id:'LOG:'+r.id,rawId:r.id,project:r.purpose,items:(r.logistics_requisition_items||[]).map(i=>({...i,material_name:i.item}))})));
+    const dept=r=>r.source==='logistics'?'Logistics':'Marketing & Design';
     /* Design projects that Admin approved and Inventory still has to check */
     const dres = await sb.from('marketing_designs')
       .select('id, name, category, status, inventory_check, sent_to_purchasing, ' +
@@ -517,7 +522,7 @@
     const tabs = [['review','To Review'],['progress','In Progress'],['complete','Completed'],['declined','Declined']];
     const detail = r => r.status==='Rejected'?'Declined':r.status==='Completed'?'Fully fulfilled':linked(r).length?'Awaiting purchase / delivery':r.status==='Partial'?'Partially released':r.inventory_confirmed?'Ready to release':analyzeReq(r).totalShort>0?'Stock shortage':'Stock available';
     const wrap = document.createElement('div');
-    wrap.innerHTML = `${head('Stock Requests','Review, fulfill and monitor departmental requisitions.')}
+    wrap.innerHTML = `${head('Requisition','Review, fulfill and monitor departmental requisitions.')}
       <div class="tabs"><button data-stock-type="req">Departmental Requisitions</button><button data-stock-type="design">Project Materials (${designs.filter(d=>d.inventory_check==='Waiting').length})</button></div><section id="req-section"><div class="tabs rq-tabs">${tabs.map(([id,label]) => `<button data-rq-tab="${id}">${label} (${reqs.filter(r=>group(r)===id).length})</button>`).join('')}</div>
       <div class="card"><div class="tools"><input id="rq-search" type="search" placeholder="Search requisition" aria-label="Search requisitions"><select id="rq-filter" aria-label="Progress filter"><option value="">All statuses</option>${['Awaiting purchase / delivery','Partially released','Ready to release'].map(x=>`<option>${x}</option>`).join('')}</select></div><div id="rq-table"></div><div class="acts"><span id="rq-page-label" class="mut"></span><button data-prev>Previous</button><button data-next>Next</button></div></div>
       </section><section id="design-section"><div class="card"><h2>Project Materials</h2><p class="mut">Review approved projects and arrange missing materials. Availability is not a reservation.</p><div class="tools"><input id="ds-search" type="search" placeholder="Search project name or ID"><select id="ds-stage"><option value="review">To Review</option><option value="progress">In Progress</option><option value="available">Stock Available</option><option value="all">All approved projects</option></select></div><div id="ds-table"></div><div class="acts"><span id="ds-page" class="mut"></span><button data-dprev>Previous</button><button data-dnext>Next</button></div></div></section>`;
@@ -526,9 +531,9 @@
     function draw() {
       wrap.querySelectorAll('[data-rq-tab]').forEach(b=>b.classList.toggle('on',b.dataset.rqTab===rq.status));
       $('#rq-filter',wrap).hidden=rq.status!=='progress';
-      const list=reqs.filter(r=>group(r)===rq.status && (rq.status!=='progress'||!rq.filter||detail(r)===rq.filter) && [r.id,r.project,...r.items.map(i=>i.material_name)].join(' ').toLowerCase().includes(rq.q.toLowerCase()));
+      const list=reqs.filter(r=>group(r)===rq.status && (rq.status!=='progress'||!rq.filter||detail(r)===rq.filter) && [r.ref,dept(r),r.project,...r.items.map(i=>i.material_name)].join(' ').toLowerCase().includes(rq.q.toLowerCase()));
       const pages=Math.max(1,Math.ceil(list.length/10)); rq.page=Math.min(pages,rq.page);
-      $('#rq-table',wrap).innerHTML=table(['Request','Department','Required date','Status','Action'],list.slice((rq.page-1)*10,rq.page*10).map(r=>`<tr><td><b>${esc(r.id)}</b><small>${esc(r.project)}</small></td><td>Marketing & Design</td><td>${fdate(r.needed_by)}</td><td>${pill(group(r)==='complete'?'ok':group(r)==='declined'?'bad':'warn',detail(r))}</td><td><button class="sm pri" data-open="${esc(r.id)}">${['complete','declined'].includes(group(r))?'View':'Review'}</button></td></tr>`).join(''),'No requests in this stage.');
+      $('#rq-table',wrap).innerHTML=table(['Request','Department','Required date','Status','Action'],list.slice((rq.page-1)*10,rq.page*10).map(r=>`<tr><td><b>${esc(r.ref)}</b><small>${esc(r.project)}</small></td><td>${esc(dept(r))}</td><td>${fdate(r.needed_by)}</td><td>${pill(group(r)==='complete'?'ok':group(r)==='declined'?'bad':'warn',detail(r))}</td><td><button class="sm pri" data-open="${esc(r.id)}">${['complete','declined'].includes(group(r))?'View':'Review'}</button></td></tr>`).join(''),'No requests in this stage.');
       $('#rq-page-label',wrap).textContent=`${list.length} requests · Page ${rq.page} of ${pages}`; $('[data-prev]',wrap).disabled=rq.page<=1; $('[data-next]',wrap).disabled=rq.page>=pages;
     }
     draw();
@@ -567,6 +572,7 @@
   /* Requisition action panel: validation is performed only when an action is confirmed. */
   function openRequisition(r, root) {
     let key = newKey();
+    const log = r.source==='logistics', dept=log?'Logistics':'Marketing & Design';
     const canAct = ['Approved', 'Partial'].includes(r.status);
     const { lines } = analyzeReq(r);
     const purchases = state.purchases.filter(x => String(x.requisition_id) === String(r.id));
@@ -575,20 +581,20 @@
     const partial = lines.some(L=>Number(L.it.released)>0);
     const shortage = lines.some(L=>L.shortage>0);
     const m = modal(`<div class="rq-detail">
-      <div class="rq-panel-head"><div><h2>Requisition Details</h2><span class="mut">${esc(r.id)} · Marketing & Design</span></div>${pill(fully?'ok':shortage?'warn':'ok',r.status==='Rejected'?'Declined':fully?'Fully Fulfilled':shortage?'Insufficient stock':'Stock available')}</div>
-      <section class="rq-section"><h3>Request information</h3>${r.status==='Rejected'?`<p class="rq-bad">${esc(r.remarks||'Declined')}</p>`:''}<div class="kv"><span>Request title</span><span>${esc(r.project)}</span></div><div class="kv"><span>Purpose</span><span>${esc(r.reason)}</span></div><div class="kv"><span>Required date</span><span>${fdate(r.needed_by)}</span></div><div class="kv"><span>Admin approval</span><span class="rq-ok">Approved</span></div></section>
+      <div class="rq-panel-head"><div><h2>Requisition Details</h2><span class="mut">${esc(r.ref)} · ${esc(dept)}</span></div>${pill(fully?'ok':shortage?'warn':'ok',r.status==='Rejected'?'Declined':fully?'Fully Fulfilled':shortage?'Insufficient stock':'Stock available')}</div>
+      <section class="rq-section"><h3>Request information</h3>${r.status==='Rejected'?`<p class="rq-bad">${esc(r.remarks||'Declined')}</p>`:''}<div class="kv"><span>Request title</span><span>${esc(r.project)}</span></div><div class="kv"><span>Purpose</span><span>${esc(r.reason)}</span></div><div class="kv"><span>Required date</span><span>${fdate(r.needed_by)}</span></div><div class="kv"><span>Admin approval</span><span>${r.status==='Rejected'?'Rejected':'Approved'}</span></div></section>
       ${lines.map(L=>{const id=esc(L.it.id), unit=esc(L.it.unit), pct=L.remaining>0?100*L.canRelease/L.remaining:100;return `<section class="rq-section"><h3>${esc(L.it.material_name)}</h3><span class="mut">${esc(L.it.sku||'')}</span><div class="rq-quantities"><div><small>Requested</small><strong>${num(L.it.qty)}</strong></div><div><small>Available stock</small><strong class="rq-ok">${num(L.onHand)}</strong></div><div><small>Stock shortage</small><strong class="rq-bad">${num(L.shortage)}</strong></div></div><div class="rq-progress"><i style="width:${pct}%"></i></div><p class="mut">${num(L.canRelease)} of ${num(L.remaining)} outstanding ${unit} currently available.</p><p class="rq-explanation">${L.remaining<=0?'This item is fully released.':L.shortage>0?'Partial fulfillment available. Release available stock now or wait until missing items arrive.':'Available stock can fulfill the remaining request.'}</p></section>
       <section class="rq-section" data-release-section="${id}"><h3>Stock release</h3>${canAct&&L.canRelease>0?`<label for="rq-qty-${id}">Quantity to release (maximum ${num(L.canRelease)} ${unit})</label><input id="rq-qty-${id}" type="number" class="rel" data-item="${id}" min="0" max="${L.canRelease}" step="any" value="${L.canRelease}">`:''}<div class="rq-summary"><div class="kv"><span>Previously released</span><span>${num(L.it.released)} ${unit}</span></div><div class="kv"><span>Release quantity</span><span data-preview="qty">0</span></div><div class="kv"><span>Remaining requisition</span><span data-preview="remaining">${num(L.remaining)}</span></div><div class="kv"><span>Stock after release</span><span data-preview="stock">${num(L.onHand)}</span></div><div class="kv"><span>Replenishment threshold</span><span>${num(L.minLevel)} ${unit}</span></div><p class="rq-warning" data-preview="warning" hidden>Stock will fall below the replenishment threshold. Release is still allowed.</p></div>${canAct&&L.canRelease>0?`<button class="pri rq-full" data-release="${id}">Release items</button>`:`<p class="mut">${L.remaining<=0?'Fully Released':'Release unavailable'}</p>`}</section>
-      ${L.need>0||existing(L)?`<section class="rq-section"><h3>Shortage purchasing</h3>${existing(L)?`<p>${esc(existing(L).code)} · ${esc(stageOf(existing(L)).label)}</p>`:`<p>An additional ${num(L.need)} ${unit} are needed to fulfill this requisition.</p>${canAct?`<button class="rq-full rq-outline" data-fwd="${id}">Request Purchase — ${num(L.need)} ${unit}</button><p class="mut">Forward the shortage to Procurement for purchasing arrangements.</p>`:''}`}</section>`:''}`;}).join('')}
+      ${L.need>0||existing(L)?`<section class="rq-section"><h3>Shortage purchasing</h3>${existing(L)?`<p>${esc(existing(L).code)} · ${esc(stageOf(existing(L)).label)}</p>`:`<p>An additional ${num(L.need)} ${unit} are needed to fulfill this requisition.</p>${canAct?`<button class="rq-full rq-outline" data-fwd="${id}">Request Purchase — ${num(Math.ceil(L.need))} ${unit}</button><p class="mut">Forward the shortage to Procurement for purchasing arrangements.</p>`:''}`}</section>`:''}`;}).join('')}
       <section class="rq-section"><h3>Requisition progress</h3><ol class="rq-timeline"><li class="done">Requisition submitted</li><li class="done">Requisition approved</li><li class="${partial?'done':''}">${fully?'Stock fully released':partial?'Stock partially released':'Stock release pending'}</li><li class="${purchases.some(isOpenReq)?'current':''}">${purchases.some(isOpenReq)?'Awaiting purchasing / delivery':shortage?'Shortage purchasing needed':'No current stock shortage'}</li><li class="${fully?'done':''}">Fully fulfilled</li></ol></section>
-      <div class="rq-panel-head">${canAct&&!purchases.some(isOpenReq)?`<button class="rq-decline" data-decline>${partial?'Decline Remaining Quantity':'Decline Requisition'}</button>`:'<span></span>'}<button data-close>Close</button></div></div>`, true);
+      <div class="rq-panel-head">${canAct&&!log&&!purchases.some(isOpenReq)?`<button class="rq-decline" data-decline>${partial?'Decline Remaining Quantity':'Decline Requisition'}</button>`:'<span></span>'}<button data-close>Close</button></div></div>`, true);
     function updatePreview(){
       for(const L of lines){const section=[...m.querySelectorAll('[data-release-section]')].find(e=>e.dataset.releaseSection===String(L.it.id));const input=section.querySelector('input.rel');const raw=input?Number(input.value):0;const valid=Number.isFinite(raw)&&raw>0&&raw<=L.canRelease;const q=valid?raw:0;const unit=L.it.unit||'';for(const [name,value] of [['qty',q],['remaining',L.remaining-q],['stock',L.onHand-q]]) section.querySelector(`[data-preview="${name}"]`).textContent=`${num(value)} ${unit}`;section.querySelector('[data-preview="warning"]').hidden=!(L.onHand-q<L.minLevel);const btn=section.querySelector('[data-release]');if(btn){btn.disabled=!valid;btn.textContent=!valid?'Release unavailable':q<L.remaining?`Partially Release ${num(q)} ${unit}`:Number(L.it.released)>0?`Release Remaining ${num(q)} ${unit}`:`Release All ${num(q)} ${unit}`;}}
     }
     m.addEventListener('input',updatePreview); updatePreview();
     let busy = false;
     async function validate() {
-      if (r.inventory_confirmed) return true;
+      if (log || r.inventory_confirmed) return true;
       const ok = await call('rw_inventory_confirm', { p_req: r.id });
       if (ok) r.inventory_confirmed = true;
       return ok;
@@ -606,9 +612,9 @@
       const input = [...m.querySelectorAll('input.rel')].find(i => i.dataset.item === el.dataset.release);
       const qty = Number(input?.value);
       if (!L || !Number.isFinite(qty) || qty <= 0 || qty > L.canRelease) return toast('Enter a valid available quantity.');
-      if (!await actionDialog('Confirm stock release?', `Release ${num(qty)} ${L.it.unit} of ${L.it.material_name} to Marketing. Remaining request: ${num(L.remaining-qty)}. Stock after release: ${num(L.onHand-qty)}.`, 'Confirm Release')) return;
+      if (!await actionDialog('Confirm stock release?', `Release ${num(qty)} ${L.it.unit} of ${L.it.material_name} to ${dept}. Remaining request: ${num(L.remaining-qty)}. Stock after release: ${num(L.onHand-qty)}.`, 'Confirm Release')) return;
       if (!await validate()) return;
-      const { data, error } = await sb.rpc('rw_release_items', { p_req: r.id, p_lines: [{item_id: Number(L.it.id), qty}], p_request_key: key });
+      const { data, error } = await sb.rpc(log?'rw_release_logistics':'rw_release_items', { p_req: log?r.rawId:r.id, p_lines: [{item_id: Number(L.it.id), qty}], p_request_key: key });
       if (error) return toast(error.message);
       toast(data && data.duplicate ? 'Already released' : 'Stock released');
       await refresh();
@@ -616,9 +622,9 @@
     on(m, 'click', '[data-fwd]', el => run(async () => {
       const L = lines.find(x => String(x.it.id) === el.dataset.fwd);
       if (!L || L.need <= 0 || existing(L)) return;
-      if (!await actionDialog('Request shortage purchasing?', `Forward ${num(L.need)} ${L.it.unit} of ${L.it.material_name} for ${r.id}. This creates a purchase request, not a purchase order.`, 'Submit Request')) return;
+      if (!await actionDialog('Request shortage purchasing?', `Forward ${num(Math.ceil(L.need))} ${L.it.unit} of ${L.it.material_name} for ${r.id}. This creates a purchase request, not a purchase order.`, 'Submit Request')) return;
       if (!await validate()) return;
-      const done = await call('inventory_create_purchase_request', {p_source:'requisition', p_sku:L.it.sku || null, p_item_name:L.it.material_name, p_unit:L.it.unit, p_qty:L.need, p_origin_department:REQ_DEPT, p_requisition_id:String(r.id), p_inventory_decision:'Accepted', p_notes:`Requisition ${r.id} · ${r.project}`});
+      const done = await call('rw_forward_shortage', {p_source:r.source,p_req:String(log?r.rawId:r.id),p_item_id:Number(L.it.id),p_qty:Math.ceil(L.need)});
       if (done) { toast('Purchase request sent to Procurement'); await refresh(); }
     }));
     on(m, 'click', '[data-decline]', () => run(async () => {
@@ -747,23 +753,7 @@
       p_sku: p.sku, p_name: row.name, p_category: row.category, p_location: row.location,
       p_unit: row.unit, p_qty: newQty, p_min_level: row.min_level, p_unit_cost: row.unit_cost
     });
-    if (!error) return null;
-    if (!/could not find the function|schema cache/i.test(error.message || '')) return error.message;
-
-    const up = await sb.from('inventory_products')
-      .update({ ...row, updated_at: new Date().toISOString() }).eq('sku', p.sku).select();
-    if (up.error) return up.error.message;
-    if (!up.data || !up.data.length) return 'You do not have permission to save products.';
-
-    const diff = Math.round((newQty - Number(p.qty)) * 1000) / 1000;
-    if (diff !== 0) {
-      const movement = diff > 0
-        ? { type: 'in', sku: p.sku, qty: diff, party: 'Stock adjustment', reference: 'Product edit' }
-        : { type: 'out', sku: p.sku, qty: -diff, reason: 'Adjustment', party: 'Inventory', reference: 'Product edit' };
-      const mres = await sb.from('inventory_movements').insert(movement);
-      if (mres.error) return 'Product saved, but the quantity was not changed: ' + mres.error.message;
-    }
-    return null;
+    return error ? error.message : null;
   }
 
   /* Edit an existing registered product only. */
@@ -1009,19 +999,21 @@
     }
 
     /* ----- Tab 2: received deliveries ----- */
+    let deliveryRows=[];
     async function showDeliveries() {
       body.innerHTML = '<p class="mut">Loading deliveries…</p>';
 
       const { data, error } = await sb.from('deliveries')
-        .select('id, code, status, accepted_qty, actual_received_qty, damaged_qty, missing_qty, inspection_notes, ' +
+        .select('id, code, qty, status, accepted_qty, actual_received_qty, damaged_qty, missing_qty, inspection_notes, ' +
                 'purchase_orders(item, code), suppliers(name)')
-        .in('status', ['Completed', 'With Issues'])
+        .in('status', ['Received', 'Completed', 'With Issues'])
         .order('created_at', { ascending: false });
 
       if (dv.tab !== 'deliveries') return;
       if (error) { body.innerHTML = `<p>${esc(error.message)}</p>`; return; }
 
       const list = data || [];
+      deliveryRows = list;
       let recorded = new Set();
       if (list.length) {
         try { recorded = await recordedDeliveryRefs(list); } catch (err) { console.warn(err); }
@@ -1036,27 +1028,17 @@
         const accepted = Number(d.accepted_qty) || 0;
         const done = recorded.has(d.code) || recorded.has(STOCKIN_PREFIX + d.code);
 
-        let action;
-        if (done) {
-          action = pill('ok', 'Added to inventory');
-        } else {
-          const hint = accepted <= 0 ? 'Enter the accepted quantity'
-            : (!product && !linked ? 'Product not matched · contact Marketing for registration' : 'Not added yet · press Add to stock');
-          action = `<div class="acts left">
-            <input type="number" class="dq" min="0" step="any" value="${accepted > 0 ? esc(accepted) : ''}" placeholder="Accepted qty" style="width:110px" aria-label="Accepted quantity">
-            <button type="button" class="sm pri" data-stockin="${esc(d.id)}">Add to stock</button>
-          </div><small>${esc(hint)}</small>`;
-        }
+        const action = d.status==='Received' ? `<button class="sm pri" data-inspect="${esc(d.id)}">Inspect</button>` : done ? pill('ok','Added to inventory') : accepted===0 && d.accepted_qty!==null ? pill('warn','No accepted stock') : pill('warn','Verify movement record');
 
         return `<tr>
           <td><b>${esc(d.code)}</b></td>
           <td>${esc(poCode || '—')}</td>
           <td>${esc(itemName || '—')}</td>
           <td>${esc((d.suppliers && d.suppliers.name) || '—')}</td>
-          <td class="r">${num(d.actual_received_qty)}</td>
-          <td class="r">${num(d.accepted_qty)}</td>
-          <td class="r">${num(d.damaged_qty)}</td>
-          <td class="r">${num(d.missing_qty)}</td>
+          <td class="r">${d.actual_received_qty==null?"—":num(d.actual_received_qty)}</td>
+          <td class="r">${d.accepted_qty==null?"—":num(d.accepted_qty)}</td>
+          <td class="r">${d.damaged_qty==null?"—":num(d.damaged_qty)}</td>
+          <td class="r">${d.missing_qty==null?"—":num(d.missing_qty)}</td>
           <td>${pill(d.status === 'Completed' ? 'ok' : 'warn', d.status)}</td>
           <td>${action}</td>
         </tr>`;
@@ -1064,13 +1046,11 @@
 
       body.innerHTML = `
         <p class="mut">
-          Stock is added automatically when Logistics finishes an inspection. Only accepted quantities are added;
-          damaged and missing items are not. If a delivery has issues, type the accepted quantity and press Add to stock.
-          Each delivery is added only once.
+          Inventory inspects received deliveries. Only accepted quantities are recorded in stock; damaged and missing quantities are recorded as discrepancies.
         </p>
         ${table(
           ['Delivery', 'PO Number', 'Product', 'Supplier', '#Received', '#Accepted', '#Damaged', '#Missing', 'Status', 'Inventory'],
-          rows, 'No inspected deliveries from Logistics yet.')}`;
+          rows, 'No received or inspected deliveries yet.')}`;
     }
 
     function showTab() {
@@ -1096,16 +1076,12 @@
       if (el.dataset.pu === 'reject') decidePurchase(r, false);
     });
 
-    on(root, 'click', '[data-stockin]', async el => {
-      const row = el.closest('tr');
-      const input = row ? row.querySelector('input.dq') : null;
-      const qty = input ? Number(input.value) : 0;
-      el.disabled = true;
-      const { data: res, error } = await sb.rpc('inventory_record_delivery',
-        { p_delivery: String(el.dataset.stockin), p_accepted: qty > 0 ? qty : null });
-      if (error) { el.disabled = false; return toast(error.message); }
-      toast(STOCKIN_MSG[res] || String(res));
-      await refresh();
+    on(root,'click','[data-inspect]',el=>{
+      const d=deliveryRows.find(x=>String(x.id)===el.dataset.inspect); if(!d)return;
+      const m=modal(`<h2>Delivery Inspection</h2><p>${esc(d.code)} · ${esc(d.purchase_orders?.item||'')}</p><p>Ordered: ${num(d.qty)}</p><label>Actual received quantity</label><input id="ins-rec" type="number" min="0" max="${esc(d.qty)}" step="1" value="${esc(d.actual_received_qty??'')}"><label>Damaged quantity</label><input id="ins-dmg" type="number" min="0" step="1" value="0"><p id="ins-result"></p><label>Inspection remarks (required for discrepancies)</label><textarea id="ins-notes"></textarea><div class="acts"><button data-close>Cancel</button><button class="pri" id="ins-save">Confirm Inspection</button></div>`);
+      const rec=$('#ins-rec',m), dmg=$('#ins-dmg',m), notes=$('#ins-notes',m), save=$('#ins-save',m); let busy=false;
+      function check(){const r=Number(rec.value),x=Number(dmg.value),q=Number(d.qty);const valid=rec.value!==''&&dmg.value!==''&&Number.isInteger(r)&&Number.isInteger(x)&&r>=0&&r<=q&&x>=0&&x<=r;$('#ins-result',m).textContent=valid?`Accepted: ${r-x} · Missing: ${q-r}`:'Enter valid whole quantities.';save.disabled=busy||!valid||((x>0||r<q)&&notes.value.trim().length<3);return valid;}
+      m.addEventListener('input',check);check();save.onclick=async()=>{if(busy||!check()||save.disabled)return;busy=true;check();try{const {error}=await sb.rpc('rw_inspect_delivery',{p_delivery_id:d.id,p_received:Number(rec.value),p_damaged:Number(dmg.value),p_notes:notes.value.trim()});if(error)throw error;closeModal();toast('Inspection recorded');await refresh();}catch(e){toast(e.message||String(e));}finally{busy=false;check();}};
     });
   }
 
@@ -1181,7 +1157,7 @@
   /* Returns { headers, rows } — rows are plain values (used for both screen and CSV) */
   function reportData() {
     const act = activeProducts();
-    const moves = state.movements.filter(m => !findProduct(m.sku) || !findProduct(m.sku).archived);
+    const moves = state.movements;
 
     if (rep.tab === 'in') {
       return {
@@ -1212,8 +1188,8 @@
 
     if (rep.tab === 'movement') {
       return {
-        headers: ['SKU', 'Product', 'Category', '#Received', '#Released', '#Remaining', 'Unit'],
-        rows: act.map(p => {
+        headers: ['SKU', 'Product', 'Category', '#Stock In', '#Stock Out', '#Current On Hand', 'Unit'],
+        rows: state.products.map(p => {
           const mine = moves.filter(m => m.sku === p.sku && inRange(m));
           const rec = mine.filter(m => m.type === 'in').reduce((s, m) => s + Number(m.qty), 0);
           const rel = mine.filter(m => m.type === 'out').reduce((s, m) => s + Number(m.qty), 0);
@@ -1247,13 +1223,18 @@
       <div class="card" id="r-table"></div>`;
 
     function draw() {
+      const datedReport=['in','out','movement'].includes(rep.tab);
+      for(const id of ['r-from','r-to','r-clear']) $('#'+id,root).disabled=!datedReport;
+      const invalid=datedReport&&rep.from&&rep.to&&rep.from>rep.to;
+      for(const id of ['r-print','r-csv']) $('#'+id,root).disabled=!!invalid;
+      if(invalid){$('#r-cards',root).innerHTML='';$('#r-table',root).textContent='From date must not be later than To date.';return;}
       const data = reportData();
       const act = activeProducts();
 
       $('#r-cards', root).innerHTML = rep.tab === 'summary' ? `
         <div class="grid g4">
           <div class="card"><div class="mut">Total Products</div><div class="big">${act.length}</div></div>
-          <div class="card"><div class="mut">Total Units on Hand</div><div class="big">${num(act.reduce((s, p) => s + Number(p.qty), 0))}</div></div>
+          <div class="card"><div class="mut">Units on Hand (by unit)</div><div class="big">${Object.entries(act.reduce((a,p)=>(a[p.unit]=(a[p.unit]||0)+Number(p.qty),a),{})).map(([u,q])=>esc(num(q)+" "+u)).join(" / ")}</div></div>
           <div class="card"><div class="mut">Inventory Value</div><div class="big">${money(act.reduce((s, p) => s + p.qty * p.unit_cost, 0))}</div></div>
           <div class="card"><div class="mut">Low / Out of Stock</div><div class="big">${act.filter(p => statusOf(p) !== 'In').length}</div></div>
         </div>` : '';
@@ -1267,7 +1248,7 @@
 
       $('#r-table', root).innerHTML =
         `<h2>${esc(REP_TABS.find(t => t[0] === rep.tab)[1])}${esc(range)}</h2>` +
-        table(data.headers, rows, 'No records for this report.');
+        table(data.headers, rows, 'No records for this report.') + (dated?'<p class="mut">Movement history: up to 1,000 most recent records.</p>':'');
     }
     draw();
 

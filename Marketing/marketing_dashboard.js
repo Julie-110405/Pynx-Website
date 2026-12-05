@@ -25,6 +25,7 @@
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
   const MAX_COVER_BYTES = 5 * 1024 * 1024;
   const PROJECT_OTHER = "Departmental / Daily Use";
+  const DEFAULT_CATEGORIES = ["Cups", "Bikini"];   // starting categories; staff can type new ones
   const DEPT_FROM = "Marketing Department";
   const LOW_STYLE = ' style="color:#b03030;font-weight:700"';
 
@@ -106,7 +107,7 @@
 
   const REQ_BADGE = { Pending: "badge-yellow", Approved: "badge-green", Rejected: "badge-red", Completed: "badge-blue", Partial: "badge-yellow" };
   const statusBadge = s => `<span class="badge ${REQ_BADGE[s] || "badge-blue"}">${esc(s)}</span>`;
-  const DESIGN_BADGE = { Draft: "badge-blue", Ongoing: "badge-yellow", Approved: "badge-blue", Completed: "badge-green" };
+  const DESIGN_BADGE = { Ongoing: "badge-yellow", Approved: "badge-blue", Completed: "badge-green" };
   const designBadge = s => `<span class="badge ${DESIGN_BADGE[s] || "badge-yellow"}">${esc(s)}</span>`;
   const pill = t => `<span class="badge ${t.badge}">${esc(t.label)}</span>`;
   const stockBadge = s => s === "out" ? '<span class="badge badge-red">Out of Stock</span>'
@@ -165,13 +166,13 @@
     return new Promise(resolve => {
       let done = false;
       const m = modal(
-        `<h2 class="modal-title">Archive this project?</h2>
-         <div class="remark remark-bad"><b>Warning:</b> This hides the project while preserving its history.</div>
-         <p class="modal-text">You are about to delete <b>${esc(p.name)}</b> (${esc(p.id)}). Its ${plural(p.materials.length, "product")}, ${plural(p.files.length, "file")} and cover photo will be retained in the database. Past requisitions keep their records.</p>
+        `<h2 class="modal-title">Delete this project permanently?</h2>
+         <div class="remark remark-bad"><b>Warning:</b> This cannot be undone. Once deleted, the project can never be recovered.</div>
+         <p class="modal-text">You are about to delete <b>${esc(p.name)}</b> (${esc(p.id)}). Its ${plural(p.materials.length, "product")}, ${plural(p.files.length, "file")} and cover photo will be removed for good. Past requisitions keep their records.</p>
          <div class="field" style="margin-top:14px"><label>Type <b>${esc(p.name)}</b> to confirm</label>
            <input type="text" id="delConfirm" autocomplete="off" placeholder="Project name"></div>
          <div class="modal-actions"><button type="button" class="btn btn-light" data-close>Cancel</button>
-           <button type="button" class="btn btn-danger" id="delYes" disabled>Archive project</button></div>`,
+           <button type="button" class="btn btn-danger" id="delYes" disabled>Delete permanently</button></div>`,
         { onClose: () => { if (!done) { done = true; resolve(false); } } });
       const input = m.querySelector("#delConfirm");
       const yes = m.querySelector("#delYes");
@@ -224,8 +225,7 @@
   const getDesign = id => state.designs.find(d => d.id === id) || null;
 
   const categoryList = () => {
-    const out = [];
-    state.catalog.forEach(p => { if(p.category && !out.some(c=>norm(c)===norm(p.category))) out.push(p.category); });
+    const out = DEFAULT_CATEGORIES.slice();
     state.designs.forEach(d => { if (d.category && !out.some(c => norm(c) === norm(d.category))) out.push(d.category); });
     return out;
   };
@@ -252,7 +252,6 @@
   }
   const designStats = () => ({
     total: state.designs.length,
-    drafts: state.designs.filter(p => p.status === "Draft").length,
     ongoing: state.designs.filter(p => p.status === "Ongoing").length,
     approved: state.designs.filter(p => p.status === "Approved").length,
     completed: state.designs.filter(p => p.status === "Completed").length
@@ -271,8 +270,8 @@
 
   /* Where a design project is in the Admin -> Inventory -> Purchasing flow */
   function designTrack(d) {
-    const approved = ["Approved", "Completed"].includes(d.status);
-    const admin = d.status === "Draft" ? { badge: "badge-blue", label: "Draft", note: "Not submitted to Admin" } : approved ? { badge: "badge-green", label: "Approved", note: d.adminRemarks || "Approved by Admin" }
+    const approved = d.status !== "Ongoing";
+    const admin = approved ? { badge: "badge-green", label: "Approved", note: d.adminRemarks || "Approved by Admin" }
       : d.returned ? { badge: "badge-red", label: "Returned", note: d.adminRemarks || "Revise the project and resubmit." }
       : { badge: "badge-yellow", label: "Pending", note: "Sent by the " + (d.submittedFrom || DEPT_FROM) + " · waiting for Admin approval" };
     let inv, pur;
@@ -343,7 +342,7 @@
     const [c, r, d, n, s, pr] = await Promise.all([
       sb.from("inventory_products").select("sku,name,category,unit,qty,min_level,supplier,location").eq("archived", false).order("name"),
       sb.from("marketing_requisitions").select("*, items:marketing_requisition_items(*), events:marketing_requisition_events(*)").order("created_at", { ascending: false }),
-      sb.from("marketing_designs").select("*, materials:marketing_design_materials(*), files:marketing_design_files(*)").eq("archived", false).order("updated_at", { ascending: false }),
+      sb.from("marketing_designs").select("*, materials:marketing_design_materials(*), files:marketing_design_files(*)").order("updated_at", { ascending: false }),
       sb.from("marketing_notifications").select("*").order("created_at", { ascending: false }).limit(200),
       sb.from("marketing_settings").select("project_notifications").eq("user_id", state.userId).maybeSingle(),
       sb.from("purchasing_requests").select("*").order("created_at", { ascending: false })
@@ -383,7 +382,7 @@
 
   /* Writes */
   async function addRequisition(data) {
-    const items = data.items.map(i => { const p = product(i.name); return { sku: p ? p.sku : "", name: i.name, unit: p ? p.unit : unitOf(i.name), qty: Number(i.qty) }; });
+    const items = data.items.map(i => { const p = state.catalog.find(x => x.sku === i.sku); if (!p) throw new Error("Product no longer available. Refresh and try again."); return { sku: p.sku, name: p.name, unit: p.unit, qty: Number(i.qty) }; });
     const { data: id, error } = await sb.rpc("marketing_submit_requisition", {
       p_project: data.project, p_reason: data.reason, p_needed_by: data.neededBy, p_items: items });
     if (error) throw error;
@@ -587,8 +586,8 @@
 
         <article class="card card-lg">
           <h2 class="card-title">Notifications <span class="count-badge">${unreadCount()}</span></h2>
-          <ul class="notif-list dashboard-notifications">${notifs.length ? notifs.map(n =>
-            `<li class="${n.read ? "" : "is-unread"}"><span class="notif-dot" aria-hidden="true"></span><div class="notif-body"><div class="notif-meta"><span class="badge badge-${n.tone}">${esc(n.source)}</span><small>${esc(fmtDateTime(n.at))}</small></div><span class="notif-text">${esc(n.text)}</span></div></li>`).join("")
+          <ul class="notif-list">${notifs.length ? notifs.map(n =>
+            `<li><span class="notif-text${n.read ? "" : " unread"}">${esc(n.text)}</span><span class="badge badge-${n.tone}">${esc(n.source)}</span></li>`).join("")
             : '<li class="muted">No notifications yet.</li>'}</ul>
           <a class="link-more" href="#notifications">View all notifications &rarr;</a>
         </article>
@@ -630,27 +629,26 @@
   /* ======================================================================
      7. REQUISITION
      ====================================================================== */
-  const blankForm = () => ({ project: "", neededBy: "", reason: "", rows: [{ name: "", qty: "" }] });
+  const blankForm = () => ({ project: "", neededBy: "", reason: "", rows: [{ sku: "", qty: "" }] });
   let form = blankForm();
   let submitting = false;
-
-  function projectOptions(selected) {
-    const list = state.designs.slice().sort((a, b) => (a.status === "Completed" ? 1 : 0) - (b.status === "Completed" ? 1 : 0) || a.name.localeCompare(b.name));
-    const names = list.map(p => p.name);
-    const opt = (v, l, sel) => `<option value="${esc(v)}"${sel ? " selected" : ""}>${esc(l)}</option>`;
-    let html = '<option value="">— Select project / purpose —</option><optgroup label="Design projects">';
-    html += list.map(p => opt(p.name, p.name + " (" + p.status + ")", p.name === selected)).join("");
-    if (selected && selected !== PROJECT_OTHER && names.indexOf(selected) === -1) html += opt(selected, selected, true);
-    return html + '</optgroup><optgroup label="Other">' + opt(PROJECT_OTHER, PROJECT_OTHER, selected === PROJECT_OTHER) + "</optgroup>";
+  function eligibleProducts(project) {
+    if (project === PROJECT_OTHER) return state.catalog;
+    const d = state.designs.find(x => x.name === project);
+    if (!d) return [];
+    const skus = new Set(d.materials.map(m => m.sku).filter(Boolean));
+    return state.catalog.filter(p => skus.has(p.sku));
   }
-
+  function projectOptions(selected) {
+    const list = state.designs.slice().sort((a,b) => a.name.localeCompare(b.name));
+    return '<option value="">Select project / purpose</option>' + list.map(d => `<option value="${esc(d.name)}"${d.name === selected ? " selected" : ""}>${esc(d.name)} (${esc(d.status)})</option>`).join("") + `<option value="${esc(PROJECT_OTHER)}"${selected === PROJECT_OTHER ? " selected" : ""}>${esc(PROJECT_OTHER)}</option>`;
+  }
   function rowMeta(r) {
-    const p = product(r.name);
-    if (!p) return { unit: "", hint: "", warn: false };
-    if (p.stock <= 0) return { unit: p.unit, hint: "Out of stock right now — Inventory will need to restock before this can be released.", warn: true };
-    if (Number(r.qty) > p.stock) return { unit: p.unit, hint: "Only " + fmtNum(p.stock) + " " + p.unit + " in stock. You can still submit; Inventory will check what can be released.", warn: true };
-    if (p.stock <= p.min) return { unit: p.unit, hint: "Low stock: " + fmtNum(p.stock) + " " + p.unit + " left.", warn: true };
-    return { unit: p.unit, hint: fmtNum(p.stock) + " " + p.unit + " available", warn: false };
+    const p = eligibleProducts(form.project).find(x => x.sku === r.sku);
+    if (!p) return {unit:"", stock:"—", hint:"", warn:false};
+    const short = Math.max(0, Number(r.qty || 0) - p.stock);
+    return {unit:p.unit, stock:fmtNum(p.stock)+" "+p.unit, warn:short>0 || p.stock<=p.min,
+      hint:short>0 ? fmtNum(short)+" "+p.unit+" short. You can still submit this request." : p.stock<=0 ? "Out of stock. Requests are still allowed." : p.stock<=p.min ? "Low stock — warning only." : Number(r.qty)>0 ? "Sufficient recorded stock." : ""};
   }
 
   function openRequestsHtml() {
@@ -686,27 +684,27 @@
   function pageRequisition(view) {
     if (draft) {
       form = { project: draft.project || "", neededBy: "", reason: draft.reason || "",
-        rows: draft.items && draft.items.length ? draft.items.map(i => ({ name: i.name, qty: i.qty })) : [{ name: "", qty: "" }] };
+        rows: draft.items && draft.items.length ? draft.items.map(i => ({ sku: i.sku || "", qty: i.qty })) : [{ sku: "", qty: "" }] };
       draft = null;
     }
 
     view.innerHTML = `
     <div class="page">
-      <header class="page-header"><h1>Requisition</h1><p>Request the materials and supplies you need. Admin approves first, then Inventory checks stock.</p></header>
+      <header class="page-header"><h1>Requisition</h1><p>Request finished products from Inventory. Admin approves first, then Inventory checks stock.</p></header>
       <div class="two-col">
         <section class="card"><h2 class="card-title">New Requisition</h2>
-          <form id="reqForm" novalidate>
+          <form id="reqForm" novalidate><p class="req-intro">Select a project, then choose its associated products.</p>
             <div class="form-grid">
               <div class="field"><label>Project / Purpose *</label><select name="project">${projectOptions(form.project)}</select></div>
               <div class="field"><label>Needed by *</label><input type="date" name="neededBy" min="${today()}" value="${esc(form.neededBy)}"></div>
-              <div class="field full"><label>Reason for request *</label><textarea name="reason" rows="3" placeholder="Why do you need these materials?">${esc(form.reason)}</textarea></div>
+              <div class="field full"><label>Reason for request *</label><textarea name="reason" rows="3" placeholder="Explain why these products are needed.">${esc(form.reason)}</textarea></div>
             </div>
-            <h3 class="sub-title">Materials needed</h3>
+            <h3 class="sub-title">Products Needed</h3>
             <div id="itemRows"></div>
-            <button type="button" class="btn btn-light btn-sm" id="addRow">+ Add material</button>
+            <button type="button" class="btn btn-light btn-sm" id="addRow">+ Add Another Product</button>
             <div class="form-error" id="formError" hidden></div>
-            <div class="form-actions"><button type="button" class="btn btn-light" id="clearForm">Clear</button>
-              <button type="submit" class="btn btn-dark">Submit to Admin</button></div>
+            <div class="form-actions"><button type="button" class="btn btn-light" id="clearForm">Cancel</button>
+              <button type="submit" class="btn btn-dark">Submit Request</button></div>
           </form></section>
         <section class="card"><h2 class="card-title">Open Requests</h2><div id="openRequests">${openRequestsHtml()}</div></section>
       </div>
@@ -726,81 +724,71 @@
     const errEl = root.querySelector("#formError");
 
     function paintRows() {
-      rowsEl.innerHTML = form.rows.map((r, i) => {
+      const eligible = eligibleProducts(form.project);
+      rowsEl.innerHTML = form.rows.map((r,i) => {
         const m = rowMeta(r);
-        return `<div class="item-row" data-i="${i}">
-          <div class="field"><select class="row-material">${materialOptions(r.name)}</select></div>
-          <div class="field qty"><input type="number" class="row-qty" min="0" step="any" placeholder="Qty" value="${esc(r.qty)}"><span class="unit">${esc(m.unit)}</span></div>
-          <button type="button" class="icon-btn row-remove" title="Remove material"${form.rows.length === 1 ? " disabled" : ""}>&times;</button>
-          <p class="row-hint${m.warn ? " warn" : ""}">${esc(m.hint)}</p></div>`;
-      }).join("");
-    }
-    function updateRow(el, i) {
-      const m = rowMeta(form.rows[i]);
-      el.querySelector(".unit").textContent = m.unit;
-      const hint = el.querySelector(".row-hint");
-      hint.textContent = m.hint;
-      hint.classList.toggle("warn", m.warn);
+        const options = eligible.filter(p => p.sku === r.sku || !form.rows.some((x,j) => j!==i && x.sku===p.sku));
+        return `<div class="req-product" data-i="${i}"><div class="req-product-head"><strong>Product ${i+1}</strong><button type="button" class="icon-btn row-remove" aria-label="Remove product" ${form.rows.length===1?'disabled':''}>&times;</button></div>
+          <div class="field"><label>Product *</label><select class="row-material" ${!eligible.length?'disabled':''}><option value="">${!form.project?'Select a project first':!eligible.length?'No linked active products':'Select product'}</option>${options.map(p=>`<option value="${esc(p.sku)}" ${p.sku===r.sku?'selected':''}>${esc(p.name)}</option>`).join('')}</select></div>
+          <div class="req-product-grid"><div class="field"><label>Quantity *</label><input class="row-qty" type="number" min="0" step="${/^(pcs|pieces|piece)$/i.test(m.unit)?'1':'any'}" value="${esc(r.qty)}" ${!m.unit?'disabled':''}></div><div class="field"><label>Unit</label><div class="req-readonly">${esc(m.unit||'—')}</div></div><div class="field"><label>On hand</label><div class="req-readonly">${esc(m.stock)}</div></div></div>
+          <p class="req-stock-hint ${m.warn?'warn':''}">${esc(m.hint)}</p></div>`;
+      }).join('');
+      root.querySelector('#addRow').disabled = submitting || form.rows.length>=eligible.length || form.rows.some(r=>!r.sku);
     }
     paintRows();
-
-    rowsEl.addEventListener("change", e => {
-      if (!e.target.classList.contains("row-material")) return;
-      const el = e.target.closest(".item-row"), i = +el.dataset.i;
-      form.rows[i].name = e.target.value; updateRow(el, i);
+    rowsEl.addEventListener('change', e=>{
+      if (!e.target.matches('.row-material')) return;
+      const i=+e.target.closest('.req-product').dataset.i;
+      form.rows[i]={sku:e.target.value,qty:''}; paintRows();
     });
-    rowsEl.addEventListener("input", e => {
-      if (!e.target.classList.contains("row-qty")) return;
-      const el = e.target.closest(".item-row"), i = +el.dataset.i;
-      form.rows[i].qty = e.target.value; updateRow(el, i);
+    rowsEl.addEventListener('input', e=>{
+      if (!e.target.matches('.row-qty')) return;
+      const el=e.target.closest('.req-product'); form.rows[+el.dataset.i].qty=e.target.value;
+      const m=rowMeta(form.rows[+el.dataset.i]); const hint=el.querySelector('.req-stock-hint'); hint.textContent=m.hint; hint.classList.toggle('warn',m.warn);
     });
-    rowsEl.addEventListener("click", e => {
-      const btn = e.target.closest(".row-remove");
-      if (!btn || form.rows.length === 1) return;
-      form.rows.splice(+btn.closest(".item-row").dataset.i, 1); paintRows();
-    });
-    root.querySelector("#addRow").addEventListener("click", () => { form.rows.push({ name: "", qty: "" }); paintRows(); });
-
-    const sync = () => { form.project = f.project.value; form.neededBy = f.neededBy.value; form.reason = f.reason.value; };
-    f.addEventListener("input", sync);
-    f.addEventListener("change", sync);
-    root.querySelector("#clearForm").addEventListener("click", () => { form = blankForm(); render(true); });
+    rowsEl.addEventListener('click',e=>{const btn=e.target.closest('.row-remove'); if(!btn||form.rows.length===1)return; form.rows.splice(+btn.closest('.req-product').dataset.i,1); paintRows();});
+    root.querySelector('#addRow').addEventListener('click',()=>{form.rows.push({sku:'',qty:''});paintRows();});
+    const sync=()=>{form.neededBy=f.neededBy.value;form.reason=f.reason.value;};
+    f.addEventListener('input',sync);
+    f.project.addEventListener('change',()=>{form.project=f.project.value;form.rows=[{sku:'',qty:''}];errEl.hidden=true;paintRows();});
+    root.querySelector('#clearForm').addEventListener('click',()=>{if(!submitting){form=blankForm();render(true);}});
 
     f.addEventListener("submit", e => {
       e.preventDefault();
+      if (submitting) return;
       sync();
       const errors = [];
       const add = msg => { if (errors.indexOf(msg) === -1) errors.push(msg); };
       if (!form.project) add("Choose the project or purpose of this request.");
-      if (!form.neededBy) add("Select the date you need the materials.");
+      if (!form.neededBy) add("Select the date you need the products.");
       else if (form.neededBy < today()) add("The needed-by date cannot be in the past.");
-      if (form.reason.trim().length < 10) add("Explain why you need these materials (at least 10 characters).");
-      const filled = form.rows.filter(r => r.name || r.qty);
-      if (!filled.length) add("Add at least one material.");
-      const seenNames = {};
-      filled.forEach(r => {
-        if (!r.name) { add("Choose a material for every row."); return; }
-        if (seenNames[r.name]) add(r.name + " is listed more than once. Combine the quantities into one row.");
-        seenNames[r.name] = true;
-        if (!(Number(r.qty) > 0)) add("Enter a quantity greater than zero for " + r.name + ".");
+      if (form.reason.trim().length < 10) add("Explain why you need these products (at least 10 characters).");
+      const filled = form.rows.slice();
+      const seen = new Set();
+      filled.forEach(r=>{
+        const p=eligibleProducts(form.project).find(x=>x.sku===r.sku);
+        if(!p){add('Choose an active product associated with the selected project for every row.');return;}
+        if(seen.has(r.sku))add('Duplicate product: '+p.name); seen.add(r.sku);
+        const q=Number(r.qty);
+        if(!Number.isFinite(q)||q<=0)add('Enter a positive quantity for '+p.name);
+        if(/^(pcs|pieces|piece)$/i.test(p.unit)&&!Number.isInteger(q))add('Use whole pieces for '+p.name);
       });
       if (errors.length) { errEl.hidden = false; errEl.innerHTML = "<ul>" + errors.map(m => `<li>${esc(m)}</li>`).join("") + "</ul>"; return; }
       errEl.hidden = true;
 
-      confirmBox({
-        title: "Submit requisition?",
-        message: `Send <b>${filled.length} material${filled.length > 1 ? "s" : ""}</b> for <b>${esc(form.project)}</b> from the Marketing Department to Admin for approval?`,
-        confirmText: "Submit"
-      }).then(async ok => {
-        if (!ok || submitting) return;
-        submitting = true;
-        const id = await act(() => addRequisition({ project: form.project, reason: form.reason.trim(), neededBy: form.neededBy, items: filled }));
-        submitting = false;
-        if (!id) return;
-        form = blankForm();
-        await act(reload);
-        toast(id + " submitted to Admin.");
-      });
+      submitting=true;
+      const submit=f.querySelector('[type="submit"]'); submit.disabled=true;
+      const snapshot={project:form.project,reason:form.reason.trim(),neededBy:form.neededBy,items:filled.map(r=>({...r}))};
+      (async()=>{
+        try {
+          const ok=await confirmBox({title:'Submit requisition?',message:`Send <b>${esc(snapshot.project)}</b> to Admin for approval?<br><br>${snapshot.items.map(r=>`${esc(state.catalog.find(p=>p.sku===r.sku).name)} — ${esc(r.qty)} ${esc(state.catalog.find(p=>p.sku===r.sku).unit)}`).join('<br>')}`,confirmText:'Submit Request'});
+          if(!ok)return;
+          submit.textContent='Submitting…';
+          const id=await act(()=>addRequisition(snapshot));
+          if(!id)return;
+          form=blankForm(); await act(reload); render(true); toast(id+' submitted to Admin.');
+        } finally {submitting=false;submit.disabled=false;submit.textContent='Submit Request';}
+      })();
     });
 
     root.addEventListener("click", e => {
@@ -816,7 +804,7 @@
   function resubmit(id) {
     const r = getRequisition(id);
     if (!r) return;
-    draft = { project: r.project, reason: r.reason, items: r.items.map(i => ({ name: i.name, qty: i.qty })) };
+    draft = { project: r.project, reason: r.reason, items: r.items.map(i => ({ sku: i.sku, qty: i.qty })) };
     go("requisition");
     toast("Details copied into a new form. Review and resubmit.");
   }
@@ -841,7 +829,7 @@
   function designCard(p) {
     const cover = urlOf(p.coverPath);
     const thumb = cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : `<div class="thumb-ph">${esc(initials(p.name))}</div>`;
-    const hint = p.status === "Draft" ? "Saved draft · edit before submitting" : p.status === "Ongoing" ? (p.returned ? "Returned by Admin · revise and resubmit" : "Sent by the " + p.submittedFrom + " · waiting for Admin approval") : "";
+    const hint = p.status === "Ongoing" ? (p.returned ? "Returned by Admin · revise and resubmit" : "Sent by the " + p.submittedFrom + " · waiting for Admin approval") : "";
     const low = lowProductCount(p);
     return `<article class="design-card" data-open="${p.id}">
       <div class="design-thumb">${thumb}</div>
@@ -859,16 +847,16 @@
   function pageDesigns(view) {
     const st = designStats();
     view.innerHTML = `
-    <div class="page project-page">
+    <div class="page">
       <header class="page-header page-header-row"><div><h1>Project Designs</h1><p>Plan and track your business' product designs here, then send the whole design, with its products, to Admin for approval.</p></div>
         <button type="button" class="btn btn-dark" id="newProject">+ New Project</button></header>
-      <section class="grid project-stats">${[["Total Projects", st.total, "All design projects"], ["Drafts", st.drafts, "Not submitted"], ["Ongoing", st.ongoing, "Waiting for Admin approval"],
+      <section class="grid grid-4">${[["Total Projects", st.total, "All design projects"], ["Ongoing", st.ongoing, "Waiting for Admin approval"],
         ["Approved", st.approved, "Approved, not yet made"], ["Completed", st.completed, "Product is made"]].map(c =>
         `<article class="stat-card"><p class="stat-label">${c[0]}</p><p class="stat-value">${c[1]}</p><p class="stat-note">${c[2]}</p></article>`).join("")}</section>
       <div class="toolbar">
         <input type="text" id="dQ" class="search-input" placeholder="Search projects" value="${esc(dFilters.q)}">
         <select id="dStatus" class="select-input"><option value="">All statuses</option>
-          ${["Draft", "Ongoing", "Approved", "Completed"].map(s => `<option${dFilters.status === s ? " selected" : ""}>${s}</option>`).join("")}</select>
+          ${["Ongoing", "Approved", "Completed"].map(s => `<option${dFilters.status === s ? " selected" : ""}>${s}</option>`).join("")}</select>
         <select id="dCat" class="select-input"><option value="">All categories</option>${categoryList().map(c =>
           `<option${norm(dFilters.category) === norm(c) ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
       </div>
@@ -977,8 +965,8 @@
       ${sims.length ? `<div class="demo-box"><p><b>Demo tools</b> — pretend to be another department to see how this project moves forward. Remove when the Admin, Inventory and Purchasing pages are connected.</p>
         <div class="demo-btns">${sims.map(s => `<button type="button" class="btn btn-light btn-sm" data-sim="${s[0]}">${s[1]}</button>`).join("")}</div></div>` : ""}
       <div class="modal-actions">
-        <button type="button" class="btn btn-danger" data-delete>Archive</button>
-        ${["Approved", "Completed"].includes(p.status) ? `<button type="button" class="btn btn-light" data-toggle>${p.status === "Completed" ? "Set back to approved" : "Mark as completed"}</button>` : ""}
+        <button type="button" class="btn btn-danger" data-delete>Delete</button>
+        ${p.status !== "Ongoing" ? `<button type="button" class="btn btn-light" data-toggle>${p.status === "Completed" ? "Set back to approved" : "Mark as completed"}</button>` : ""}
         <button type="button" class="btn btn-light" data-edit>${p.returned ? "Edit &amp; resubmit" : "Edit"}</button>
         <button type="button" class="btn btn-light" data-close>Close</button>
       </div>`, { wide: true, onClose: () => { if (onSynced === refreshStock) onSynced = null; } });
@@ -1005,11 +993,12 @@
         const ok = await confirmDeleteProject(cur);
         if (!ok) return;
         await act(async () => {
-          const { error } = await sb.rpc("pynx_archive_design", {p_id:id});
+          const { data, error } = await sb.from("marketing_designs").delete().eq("id", id).select("id");
           if (error) throw error;
-
+          if (!data || !data.length) throw new Error("You do not have permission to delete this project.");
+          removeFiles([cur.coverPath].concat(cur.files.map(f => f.path)).filter(Boolean));
           m.close(); await reload();
-        }, "Project archived.");
+        }, "Project deleted permanently.");
       }
     });
   }
@@ -1048,27 +1037,26 @@
 
   function openDesignForm(id) {
     const existing = id ? getDesign(id) : null;
-    const locked = !!existing && ["Approved", "Completed"].includes(existing.status);
-    const canDraft = !existing || existing.status === "Draft" || existing.returned;   // approved products cannot change
+    const locked = !!existing && existing.status !== "Ongoing";   // approved products cannot change
     const s = existing ? {
       name: existing.name, category: existing.category, status: existing.status, progress: existing.progress,
       description: existing.description, requirements: existing.requirements,
       materials: existing.materials.map(x => ({ name: x.name, qty: x.qty, sku: x.sku, unit: x.unit })),
       files: existing.files.map(f => ({ name: f.name, size: f.size, type: f.type, path: f.path })),
       cover: existing.coverPath ? { path: existing.coverPath, url: urlOf(existing.coverPath) } : null, removed: []
-    } : { name: "", category: "", status: "Draft", progress: 0, description: "", requirements: "",
+    } : { name: "", category: "", status: "Ongoing", progress: 0, description: "", requirements: "",
           materials: [{ name: "", qty: "" }], files: [], cover: null, removed: [] };
 
-    const saveLabel = canDraft ? "Submit to Admin" : "Save changes";
+    const saveLabel = !existing ? "Submit to Admin" : existing.returned ? "Save & resubmit" : "Save changes";
     const statusField = locked
       ? `<div class="field"><label>Status</label><select name="status">
            <option value="Approved"${existing.status === "Approved" ? " selected" : ""}>Approved (in production)</option>
            <option value="Completed"${existing.status === "Completed" ? " selected" : ""}>Completed (product is made)</option></select></div>`
-      : `<div class="field"><label>Status</label><input type="text" value="${canDraft ? "Draft — not submitted" : "Ongoing — waiting for Admin approval"}" disabled></div>`;
+      : `<div class="field"><label>Status</label><input type="text" value="Ongoing — waiting for Admin approval" disabled></div>`;
 
     const m = modal(`
       <h2 class="modal-title">${existing ? "Edit Design Project" : "New Design Project"}</h2>
-      ${!existing ? `<div class="remark">Save as Draft to keep your project editable. Submit to Admin only when it is ready for approval.</div>` : ""}
+      ${!existing ? `<div class="remark">The whole project — design details, files and every product below — is sent to Admin <b>from the ${DEPT_FROM}</b> for approval. Its status starts as <b>Ongoing</b> and changes to <b>Approved</b> once Admin approves.</div>` : ""}
       ${existing && existing.returned ? `<div class="remark remark-bad"><b>Returned by Admin:</b> ${esc(existing.adminRemarks || "Please revise and resubmit.")}</div>` : ""}
       <form id="designForm" novalidate>
         <h3 class="sub-title" style="margin-top:6px">Cover photo</h3>
@@ -1101,7 +1089,6 @@
         <p class="muted" style="margin-top:8px">Up to ${MAX_FILES} files, 10 MB each. Files are stored securely in your database.</p>
         <div class="form-error" id="dError" hidden></div>
         <div class="modal-actions"><button type="button" class="btn btn-light" data-close>Cancel</button>
-          ${canDraft ? `<button type="submit" class="btn btn-light" id="dDraft">Save as Draft</button>` : ""}
           <button type="submit" class="btn btn-dark" id="dSave">${saveLabel}</button></div>
       </form>`, { wide: true });
 
@@ -1223,7 +1210,6 @@
 
     f.addEventListener("submit", async e => {
       e.preventDefault();
-      const savingDraft = canDraft && e.submitter !== m.querySelector("#dSave");
       const name = f.pname.value.trim();
       let category = f.category.value.replace(/\s+/g, " ").trim();
       const errors = [];
@@ -1240,7 +1226,7 @@
       let mats = s.materials;
       if (!locked) {
         mats = s.materials.filter(r => String(r.name || "").trim() || r.qty);
-        if (!mats.length && !savingDraft) add("Add at least one product.");
+        if (!mats.length) add("Add at least one product.");
         const seenMats = {};
         mats.forEach(r => {
           const nm = String(r.name || "").trim();
@@ -1254,19 +1240,18 @@
       errEl.hidden = true;
 
       s.name = name; s.category = category;
-      s.status = locked ? f.status.value : savingDraft ? "Draft" : "Ongoing";
+      s.status = locked ? f.status.value : "Ongoing";
       s.progress = f.progress.value;
       s.description = f.description.value; s.requirements = f.requirements.value;
       s.materials = mats;
 
       const btn = m.querySelector("#dSave");
-      const draftBtn = m.querySelector("#dDraft");
-      btn.disabled = true; if (draftBtn) draftBtn.disabled = true; btn.textContent = "Saving…";
+      btn.disabled = true; btn.textContent = "Saving…";
       const ok = await act(async () => { await persistDesign(s, existing ? existing.id : null); });
-      if (!ok) { btn.disabled = false; if (draftBtn) draftBtn.disabled = false; btn.textContent = saveLabel; return; }
+      if (!ok) { btn.disabled = false; btn.textContent = saveLabel; return; }
       m.close();
       await act(reload);
-      toast(savingDraft ? "Draft saved. You can edit it before submitting." : canDraft ? "Project submitted to Admin for approval." : "Project updated.");
+      toast(!existing ? "Project sent to Admin from the " + DEPT_FROM + " for approval." : existing.returned ? "Project resubmitted to Admin." : "Project updated.");
     });
     f.pname.focus();
   }
@@ -1291,7 +1276,7 @@
   function newDesignProducts() {
     const rows = [];
     state.designs.forEach(d => {
-      if (["Completed", "Draft"].includes(d.status)) return;
+      if (d.status === "Completed") return;
       d.materials.forEach(x => {
         if (!productFor(x)) rows.push({ name: x.name, qty: x.qty, project: d.name, status: d.status, designId: d.id });
       });
@@ -1308,7 +1293,7 @@
     <div class="page">
       <header class="page-header"><h1>Products &amp; Materials</h1><p>Existing products from Inventory, updated live, plus new products that your ongoing design projects need. Low stock shows in red. This page is view-only.</p></header>
       ${state.catalogError ? '<div class="notice">The product list could not be loaded. Make sure the Inventory SQL was run in Supabase.</div>' : ""}
-      <section class="grid grid-4">${[["Existing Products", state.catalog.length, "Registered through Marketing approval"], ["In Stock", count("ok"), "Available right now"],
+      <section class="grid grid-4">${[["Existing Products", state.catalog.length, "Registered by Inventory"], ["In Stock", count("ok"), "Available right now"],
         ["Low / Out of Stock", count("low") + count("out"), "Limited or unavailable"], ["New Design Products", newCount, "From ongoing design projects"]].map(c =>
         `<article class="stat-card"><p class="stat-label">${c[0]}</p><p class="stat-value"${c[0] === "Low / Out of Stock" && c[1] > 0 ? LOW_STYLE : ""}>${c[1]}</p><p class="stat-note">${c[2]}</p></article>`).join("")}</section>
 

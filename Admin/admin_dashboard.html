@@ -18,14 +18,14 @@
 
     <nav class="nav">
       <a href="#dashboard"><span class="nav-icon">▦</span>Dashboard</a>
-      <a href="#requisitions"><span class="nav-icon">☰</span>Requisition Management</a>
+      <a href="#requisitions"><span class="nav-icon">☰</span>Requisition</a>
       <a href="#designs"><span class="nav-icon">✎</span>Project Designs</a>
-      <a href="#inventory"><span class="nav-icon">▤</span>Inventory Monitoring</a>
-      <a href="#purchasing"><span class="nav-icon">◇</span>Purchasing Monitoring</a>
-      <a href="#delivery"><span class="nav-icon">▷</span>Delivery Monitoring</a>
+      <a href="#inventory"><span class="nav-icon">▤</span>Inventory</a>
+      <a href="#purchasing"><span class="nav-icon">◇</span>Purchasing</a>
+      <a href="#delivery"><span class="nav-icon">▷</span>Delivery</a>
       <a href="#users"><span class="nav-icon">◉</span>User Management</a>
-      <a href="#finance"><span class="nav-icon">₱</span>Finance Monitoring</a>
-      <a href="#documents"><span class="nav-icon">▭</span>Receipts and Documents</a>
+      <a href="#finance"><span class="nav-icon">₱</span>Finance</a>
+      <a href="#documents"><span class="nav-icon">▭</span>Receipts & Documents</a>
       <a href="#reports"><span class="nav-icon">≡</span>Reports</a>
       <a href="#" id="logout-link" class="logout"><span class="nav-icon">⇥</span>Log out</a>
     </nav>
@@ -103,17 +103,17 @@
         <div class="actions"></div>
       </div>
       <div class="metrics">
-        <div class="metric"><div class="metric-top"><span>Pending Approval</span></div><div class="metric-value">…</div><div class="metric-foot">Needs Admin decision</div></div>
-        <div class="metric"><div class="metric-top"><span>Approved</span></div><div class="metric-value">…</div><div class="metric-foot">This month</div></div>
-        <div class="metric"><div class="metric-top"><span>Rejected</span></div><div class="metric-value">…</div><div class="metric-foot">Returned to departments</div></div>
-        <div class="metric"><div class="metric-top"><span>Forwarded to Purchasing</span></div><div class="metric-value">…</div><div class="metric-foot">Stock not available</div></div>
+        <div class="metric"><div class="metric-top"><span>For Approval</span></div><div class="metric-value">…</div><div class="metric-foot">Needs Admin decision</div></div>
+        <div class="metric"><div class="metric-top"><span>In Progress</span></div><div class="metric-value">…</div><div class="metric-foot">Approved or partially released</div></div>
+        <div class="metric"><div class="metric-top"><span>Completed</span></div><div class="metric-value">…</div><div class="metric-foot">All products released</div></div>
+        <div class="metric"><div class="metric-top"><span>Rejected</span></div><div class="metric-value">…</div><div class="metric-foot">Rejected requests</div></div>
       </div>
-      <div class="panel">
-        <div class="toolbar"><input type="search" placeholder="Search by reference, department or item"><select><option>All departments</option></select><select><option>All statuses</option></select></div>
+      <div class="panel req-workspace">
+        <div id="req-status-tabs" class="req-status-tabs"></div><div class="req-queue-heading"><h2 id="req-queue-title">Pending requisitions</h2><p id="req-queue-count"></p></div><p id="req-data-note" role="status"></p><div class="toolbar"><input type="search" placeholder="Search by reference, department or item"><select><option>All departments</option></select><select><option>All statuses</option></select></div>
         <div class="table-wrap"><table>
           <thead><tr><th>REFERENCE</th><th>DEPARTMENT</th><th>ITEMS AND QTY</th><th>SUBMITTED</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
           <tbody><tr><td colspan="6" class="loading-msg">Loading…</td></tr></tbody>
-        </table></div>
+        </table></div><div id="req-pagination" class="req-pagination"></div>
       </div>
     </section>
 
@@ -245,13 +245,13 @@
       </div>
       <div class="panel">
         <div class="panel-head"><h2>Categories</h2></div>
-        <div class="doc-cats"><div class="loading-msg">Loading…</div></div>
+        <p id="doc-errors" role="status"></p><div class="doc-cats"><div class="loading-msg">Loading…</div></div>
       </div>
       <div class="panel">
         <div class="toolbar"><input type="search" placeholder="Search reference number"><select><option>All categories</option></select></div>
         <div class="table-wrap"><table>
-          <thead><tr><th>REFERENCE</th><th>TYPE</th><th>RELATED TO</th><th>DATE</th></tr></thead>
-          <tbody><tr><td colspan="4" class="loading-msg">Loading…</td></tr></tbody>
+          <thead><tr><th>REFERENCE</th><th>TYPE</th><th>RELATED TO</th><th>DATE</th><th>ACTION</th></tr></thead>
+          <tbody><tr><td colspan="5" class="loading-msg">Loading…</td></tr></tbody>
         </table></div>
       </div>
     </section>

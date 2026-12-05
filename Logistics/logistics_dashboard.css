@@ -575,3 +575,86 @@ label {
         background: none;
     }
 }
+
+/* Shared PYNX design */
+body,.nav a{font-family:Inter,"Segoe UI",system-ui,-apple-system,Arial,sans-serif} .app{grid-template-columns:270px minmax(0,1fr)} .sb{width:270px;min-width:270px;padding:18px 14px}.logo{width:150px;max-width:70%;margin:6px auto 18px}.nav{gap:2px}.nav a{min-height:0;padding:11px 14px;gap:12px;border-radius:12px;font-size:14.5px;font-weight:600}.nav a.logout{margin-top:12px}.who{padding-top:14px;font-size:12px;line-height:1.8}.who b{font-size:13px}h2{font-size:22px;font-weight:400}.big{font-size:32px;display:block}.card,.grid>*{min-width:0}.metric{text-align:left;border:0}.tw{max-width:100%;overflow-x:auto}.tw table{min-width:780px}th,td{padding:12px;vertical-align:middle}td:last-child{white-space:nowrap}.modal .card{position:relative;max-width:720px;max-height:85vh;padding:24px}.modal .card h2:first-child{padding-right:36px}.modal-close{position:absolute;right:14px;top:12px;font-size:22px;line-height:1;padding:5px 9px}.modal .tools{position:sticky;bottom:-24px;background:#fff;padding:12px 0;border-top:1px solid var(--line);margin-bottom:0}.summary,.material-row{background:#f5f3ef;border-radius:12px;padding:14px;margin:12px 0}.material-row{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;gap:10px;align-items:end}.modal textarea{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:12px;resize:vertical}.rc{font-family:inherit}.rc .tw table{min-width:0}.warn-text,.load-warning{color:#936b29}.load-warning{background:#fbecc8;padding:12px;border-radius:10px}.modal .row{flex-wrap:wrap}button:disabled{opacity:.5;cursor:not-allowed}button:focus-visible{outline:2px solid #555}progress{width:100%;accent-color:#333}.tools label{margin:0}.tools label input{width:100%}.modal .tw table{min-width:480px}.modal .rc .tw table{min-width:0}
+@media(max-width:1100px){.g2{grid-template-columns:minmax(0,1fr)}}@media(max-width:800px){.app{grid-template-columns:minmax(0,1fr)}.sb{width:100%;min-width:0;height:auto;position:static;padding:12px 10px}.nav a{font-size:13px}.nav a.logout{margin-top:0}.logo{width:120px}}@media(max-width:560px){.g4{grid-template-columns:minmax(0,1fr)}.card,.modal .card{padding:16px}.modal .tools{bottom:-16px}.material-row{grid-template-columns:minmax(0,1fr)}.tools input,.tools select{max-width:100%}}
+
+/* PYNX Standard Logout Confirmation */
+#logout-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(460px, calc(100% - 32px));
+    box-sizing: border-box;
+    padding: 22px;
+    border: none;
+    border-radius: 16px;
+    background: #fff;
+    color: #171717;
+    font-family: inherit;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .15);
+}
+
+#logout-dialog::backdrop {
+    background: rgba(0, 0, 0, .45);
+}
+
+#logout-dialog h3 {
+    margin: 0 0 12px;
+    font-size: 18px;
+    font-weight: 400;
+}
+
+#logout-dialog p {
+    margin: 0 0 14px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+#logout-dialog .logout-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+}
+
+#logout-dialog button {
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#logout-dialog [data-cancel] {
+    background: #fff;
+    color: #171717;
+    border: 1px solid #dedede;
+}
+
+#logout-dialog [data-confirm] {
+    background: #111;
+    color: #fff;
+    border: 1px solid #111;
+}
+
+#logout-dialog button:disabled {
+    opacity: .6;
+    cursor: wait;
+}
+
+#logout-dialog [data-error] {
+    color: #b42318;
+    margin-top: 12px;
+}
+
+/* Uniform PYNX Sidebar Logo */
+.sidebar .logo {
+    display: block;
+    width: 80px;
+    height: auto;
+    object-fit: contain;
+    margin: 0 auto 24px;
+}

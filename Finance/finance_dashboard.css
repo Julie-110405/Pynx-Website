@@ -29,3 +29,215 @@ body:has(#reports:target) .nav a[href="#reports"] { color: #fff; background: #3a
 /* Notice banner (load problems) */
 #f-notice { margin: 0 0 16px; }
 .negative { color: var(--bad); }
+/* Finance overview */
+.metrics.finance-four {grid-template-columns:repeat(4,minmax(0,1fr));}
+.finance-summary {margin-bottom:16px;}
+.finance-breakdowns {display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;}
+.finance-breakdown {padding:12px;border:1px solid #dedbd5;border-radius:10px;}
+.finance-line {display:flex;justify-content:space-between;gap:12px;padding:6px 0;font-size:13px;}
+.finance-line strong {white-space:nowrap;}
+.finance-over .metric-value {color:#b3392f;}
+@media(max-width:900px){.metrics.finance-four{grid-template-columns:repeat(2,minmax(0,1fr));}}
+@media(max-width:520px){.metrics.finance-four{grid-template-columns:1fr;}.finance-breakdowns{grid-template-columns:1fr;}}
+
+/* Finance-only responsive layout: keep wide tables inside their own scroll area. */
+@media screen {
+  main, main .page, main .content-grid, main .stack,
+  main .panel, main .metrics, main .finance-breakdowns { min-width: 0; max-width: 100%; }
+  main .stack { grid-template-columns: minmax(0, 1fr); }
+  main .table-wrap { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+  main .table-wrap table { table-layout: auto; width: 100%; min-width: 680px; }
+  #approvals .table-wrap table, #expenses .table-wrap table { min-width: 1080px; }
+  #budget .table-wrap table { min-width: 1000px; }
+  #purchasing .panel:first-of-type .table-wrap table { min-width: 1100px; }
+  #purchasing .table-wrap:has(#po-body) table { min-width: 1100px; }
+  #reports .table-wrap table { min-width: 760px; }
+  main .table-wrap th, main .table-wrap td { overflow-wrap: anywhere; word-break: normal; vertical-align: middle; }
+  main .table-wrap .amount, main .table-wrap .mini, main .table-wrap .pill { white-space: nowrap; overflow-wrap: normal; }
+  main .table-wrap .row-actions { flex-wrap: nowrap; min-width: max-content; }
+  main .toolbar > input, main .toolbar > select { min-width: 0; max-width: 100%; }
+  main .panel-head { flex-wrap: wrap; }
+  main .metric-value { overflow-wrap: anywhere; }
+  main .finance-line { flex-wrap: wrap; }
+  main .finance-breakdowns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+  main .table-wrap:focus-visible { outline: 2px solid #555; outline-offset: -2px; }
+}
+@media screen and (max-width: 1250px) {
+  main .metrics.finance-four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media screen and (max-width: 560px) {
+  main .metrics.finance-four { grid-template-columns: minmax(0, 1fr); }
+  main .toolbar > input, main .toolbar > select, main .toolbar > button { flex: 1 1 100%; width: 100%; }
+  main .panel .table-wrap { padding-inline: 8px; }
+  main .chart { gap: 5px; padding-inline: 8px; }
+  main .chart .col { min-width: 0; overflow-wrap: anywhere; }
+}
+
+/* Budget Monitoring - Table Alignment */
+
+#budget .table-wrap table {
+    width: 100%;
+    min-width: 1000px;
+    table-layout: auto;
+    border-collapse: collapse;
+}
+
+#budget .table-wrap th,
+#budget .table-wrap td {
+    padding: 14px 16px;
+    vertical-align: middle;
+}
+
+/* Align financial headings with monetary values */
+#budget .table-wrap th:nth-child(3),
+#budget .table-wrap th:nth-child(4),
+#budget .table-wrap th:nth-child(5),
+#budget .table-wrap th:nth-child(6),
+#budget .table-wrap td:nth-child(3),
+#budget .table-wrap td:nth-child(4),
+#budget .table-wrap td:nth-child(5),
+#budget .table-wrap td:nth-child(6) {
+    text-align: right;
+    white-space: nowrap;
+}
+
+/* Utilization column */
+#budget .table-wrap th:nth-child(7),
+#budget .table-wrap td:nth-child(7) {
+    text-align: left;
+    min-width: 160px;
+}
+
+/* Actions column */
+#budget .table-wrap th:last-child,
+#budget .table-wrap td:last-child {
+    text-align: center;
+    white-space: nowrap;
+}
+
+#budget .row-actions {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: nowrap;
+}
+
+/* Budget Approvals - Table Alignment */
+#approvals .table-wrap th,
+#approvals .table-wrap td {
+    padding: 14px 16px;
+    vertical-align: middle;
+    text-align: left;
+}
+
+/* Quantity */
+#approvals .table-wrap th:nth-child(3),
+#approvals .table-wrap td:nth-child(3) {
+    text-align: center;
+}
+
+/* Estimated Cost and Budget Left */
+#approvals .table-wrap th:nth-child(6),
+#approvals .table-wrap td:nth-child(6),
+#approvals .table-wrap th:nth-child(7),
+#approvals .table-wrap td:nth-child(7) {
+    text-align: right;
+    white-space: nowrap;
+}
+
+/* Status and Actions */
+#approvals .table-wrap th:nth-child(8),
+#approvals .table-wrap td:nth-child(8),
+#approvals .table-wrap th:nth-child(9),
+#approvals .table-wrap td:nth-child(9) {
+    text-align: center;
+    white-space: nowrap;
+}
+
+#approvals .row-actions {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+}
+
+/* PYNX Standard Logout Confirmation */
+#logout-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(460px, calc(100% - 32px));
+    box-sizing: border-box;
+    padding: 22px;
+    border: none;
+    border-radius: 16px;
+    background: #fff;
+    color: #171717;
+    font-family: inherit;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .15);
+}
+
+#logout-dialog::backdrop {
+    background: rgba(0, 0, 0, .45);
+}
+
+#logout-dialog h3 {
+    margin: 0 0 12px;
+    font-size: 18px;
+    font-weight: 400;
+}
+
+#logout-dialog p {
+    margin: 0 0 14px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+#logout-dialog .logout-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+}
+
+#logout-dialog button {
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+#logout-dialog [data-cancel] {
+    background: #fff;
+    color: #171717;
+    border: 1px solid #dedede;
+}
+
+#logout-dialog [data-confirm] {
+    background: #111;
+    color: #fff;
+    border: 1px solid #111;
+}
+
+#logout-dialog button:disabled {
+    opacity: .6;
+    cursor: wait;
+}
+
+#logout-dialog [data-error] {
+    color: #b42318;
+    margin-top: 12px;
+}
+
+/* PYNX Sidebar Logo */
+.sidebar .logo {
+    display: block;
+    width: 130px;
+    max-width: 100%;
+    height: auto;
+    object-fit: contain;
+    margin: 0 auto 24px;
+}

@@ -25,38 +25,58 @@
   const toTime = d => { if (!d) return NaN; const s = String(d); return new Date(s.length === 10 ? s + 'T00:00' : s).getTime(); };
   const num = n => Number(n).toLocaleString('en-PH', { maximumFractionDigits: 3 });
   const STAGES = {
-    'Admin Review':         ['Pending Approval', 'pending'],
-    'Rejected':             ['Rejected', 'rejected'],
-    'Inventory Validation': ['Approved - with Inventory', 'received'],
-    'Partially Released':   ['Partially Released', 'inspection'],
-    'Released':             ['Released', 'approved'],
-    'Awaiting Procurement': ['Forwarded to Purchasing', 'received'],
-    'Completed':            ['Completed', 'approved']
+    'Admin Review': ['Awaiting Admin Approval','pending'],
+    'Rejected': ['Rejected by Admin','rejected'],
+    'Rejection Unknown': ['Rejected (decision unverified)','rejected'],
+    'Inventory Declined': ['Declined by Inventory','rejected'],
+    'Inventory Validation': ['Awaiting Inventory Review','received'],
+    'Ready to Release': ['Awaiting Stock Release','received'],
+    'Partially Released': ['Partially Released','inspection'],
+    'Released': ['Awaiting Receipt Confirmation','inspection'],
+    'Awaiting Procurement': ['Awaiting Procurement','received'],
+    'Awaiting Finance': ['Awaiting Finance Approval','pending'],
+    'Budget Revision': ['Budget Needs Revision','inspection'],
+    'Ready to Order': ['Awaiting Purchase Order','received'],
+    'Awaiting Delivery': ['Awaiting Delivery','received'],
+    'Awaiting Inspection': ['Awaiting Inspection','inspection'],
+    'Delivery Issues': ['Delivery Issues','inspection'],
+    'Completed': ['Completed','approved'],
+    'Unknown': ['Progress Unverified','']
   };
-  // Simplified labels used only inside the detail view.
-  const PROGRESS = {
-    'Admin Review':         ['Pending Approval', 'pill--warn'],
-    'Rejected':             ['Rejected', 'pill--bad'],
-    'Inventory Validation': ['Approved', 'pill--ok'],
-    'Awaiting Procurement': ['Processing', 'pill--proc'],
-    'Partially Released':   ['Partially Fulfilled', 'pill--warn'],
-    'Released':             ['Completed', 'pill--ok'],
-    'Completed':            ['Completed', 'pill--ok']
-  };
-  // The real requisition status is the authority for "waiting for Admin", so a stale stage can never hide Approve/Reject.
-  // Inventory updates marketing_requisitions.status (Partial / Completed). If the workflow stage has not
-  // caught up yet (still "Inventory Validation"), the real status is used so Admin always shows the right stage.
+  // Queue membership and filters use the requisition's stored status, not linked purchasing stages.
+  const statusLabels = {Pending:'Pending Approval', Approved:'Approved', Partial:'Partially Released', Rejected:'Rejected', Completed:'Completed'};
+  const groups = {'For Approval':['Pending'], 'In Progress':['Approved','Partial'], 'Completed':['Completed'], 'Rejected':['Rejected'], 'All Records':Object.keys(statusLabels)};
+  const inGroup = (r,g) => g === 'All Records' || groups[g].includes(r.source_status);
+  const sourceBadge = r => { const colors = {Pending:'pending',Approved:'approved',Partial:'inspection',Rejected:'rejected',Completed:'approved'}; return `<span class="status ${colors[r.source_status] || ''}">${esc(statusLabels[r.source_status] || r.source_status || 'Status unavailable')}</span>`; };
+  let linked = new Map(), finance = new Map(), linkedError = false;
+  const keyOf = r => `${r.source_table}:${r.source_id}`;
   const stageOf = r => {
     if (r.source_status === 'Pending') return 'Admin Review';
-    if (r.source_status === 'Rejected') return 'Rejected';
-    if (r.workflow_stage === 'Inventory Validation') {
-      if (r.source_status === 'Completed') return 'Released';
-      if (r.source_status === 'Partial') return 'Partially Released';
-    }
-    return r.workflow_stage;
+    if (r.source_status === 'Rejected') return r.adminDecision === 'Approved' ? 'Inventory Declined' : r.adminDecision === 'Rejected' ? 'Rejected' : 'Rejection Unknown';
+    if (r.source_status === 'Completed') return 'Completed';
+    if (r.workflow_stage === 'Released') return 'Released';
+    if (r.source_status === 'Partial' || r.workflow_stage === 'Partially Released') return 'Partially Released';
+    const ps = linked.get(keyOf(r)) || [];
+    const stages = ps.map(p => {
+      const f = finance.get(String(p.pr_id));
+      if (p.delivery_status === 'With Issues') return 'Delivery Issues';
+      if (p.delivery_status === 'Received' && p.accepted_qty == null) return 'Awaiting Inspection';
+      if (p.delivery_status === 'Completed' || (p.delivery_status === 'Received' && p.accepted_qty != null)) return 'Inventory Validation';
+      if (p.po_id) return 'Awaiting Delivery';
+      if (f?.finance_status === 'Rejected' || p.pr_status === 'Rejected') return 'Budget Revision';
+      if (f?.finance_status === 'Approved' || p.pr_status === 'Approved') return 'Ready to Order';
+      if (f?.procurement_submitted_at && f.finance_status === 'Pending') return 'Awaiting Finance';
+      return f ? 'Awaiting Procurement' : 'Unknown';
+    });
+    for (const st of ['Delivery Issues','Budget Revision','Awaiting Inspection','Awaiting Procurement','Awaiting Finance','Ready to Order','Awaiting Delivery','Unknown','Inventory Validation','Ready to Release']) if (stages.includes(st)) return st;
+    if (r.workflow_stage === 'Awaiting Procurement') return 'Awaiting Procurement';
+    if (linkedError) return 'Unknown';
+    if (r.inventory_confirmed) return 'Ready to Release';
+    return r.workflow_stage === 'Inventory Validation' || r.source_status === 'Approved' ? 'Inventory Validation' : 'Unknown';
   };
-  const stageBadge = s => { const [l, c] = STAGES[s] || [s, '']; return `<span class="status ${c}">${esc(l)}</span>`; };
-  const progressBadge = s => { const [l, c] = PROGRESS[s] || [s, '']; return `<span class="pill ${c}">${esc(l)}</span>`; };
+  const stageBadge = st => { const [l,c] = STAGES[st] || STAGES.Unknown; return `<span class="status ${c}">${esc(l)}</span>`; };
+  const progressBadge = stageBadge;
+  const decisionLabel = r => r.source_status === 'Pending' ? 'Pending' : r.adminDecision || 'Decision unverified';
   const itemsText = r => (r.items || []).map(i => `${i.name}, ${num(i.qty)} ${i.unit}`).join('; ') || '–';
 
   function toast(message) {
@@ -68,8 +88,20 @@
   }
 
   async function logout() {
-    try { await sb.auth.signOut(); } catch (e) { console.warn(e); }
-    location.href = LOGIN;
+    if (document.querySelector('#admin-logout-dialog')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'admin-logout-dialog';
+    dialog.innerHTML = `<h2>Log out?</h2><p>You will be returned to the login page.</p><p class="acts"><button type="button" data-cancel>Cancel</button><button type="button" class="pri" data-confirm>Log out</button></p><p role="alert" hidden></p>`;
+    document.body.appendChild(dialog);
+    dialog.addEventListener('close', () => { dialog.remove(); $('#logout-link').focus(); });
+    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    dialog.addEventListener('click', e => { if(e.target === dialog) { const r=dialog.getBoundingClientRect(); if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) dialog.close(); } });
+    dialog.querySelector('[data-confirm]').onclick = async () => {
+      const buttons = dialog.querySelectorAll('button'); buttons.forEach(b=>b.disabled=true);
+      try { const {error}=await sb.auth.signOut(); if(error) throw error; location.replace(LOGIN); }
+      catch(e) { const msg=dialog.querySelector('[role=alert]'); msg.hidden=false; msg.textContent=e.message || 'Could not log out. Try again.'; buttons.forEach(b=>b.disabled=false); }
+    };
+    dialog.showModal();
   }
   const logoutLink = $('#logout-link');
   if (logoutLink) logoutLink.addEventListener('click', e => { e.preventDefault(); logout(); });
@@ -115,7 +147,12 @@
   });
 
   let rows = [];
-  let loading = false;
+  let activeGroup = "For Approval", page = 1;
+  const pageSize = 10;
+  const groupBar = $("#req-status-tabs");
+  const pager = $("#req-pagination");
+  let loading = false, loadFailed = false;
+  const queueTitles = {"For Approval":"Pending requisitions","In Progress":"Ongoing requisitions","Completed":"Completed requisitions","Rejected":"Rejected requisitions","All Records":"All requisitions"};
 
   // ---------- Loading / error states ----------
   function showLoading() {
@@ -125,6 +162,10 @@
     if (dashBody) dashBody.innerHTML = '<tr><td colspan="5" class="loading-msg">Loading…</td></tr>';
   }
   function showError(msg) {
+    loadFailed = true;
+    groupBar.innerHTML = ""; pager.innerHTML = "";
+    $("#req-queue-count").textContent = "Records unavailable";
+    [search,deptSel,statusSel].forEach(e=>e.disabled=true);
     reqMetrics.forEach(m => { m.textContent = '–'; });
     [0, 1].forEach(i => { if (dashVals[i]) dashVals[i].textContent = '–'; });
     const html = cols => `<tr><td colspan="${cols}" class="error-msg">Could not load requisitions: ${esc(msg)}
@@ -138,16 +179,31 @@
     if (loading) return;
     loading = true;
     if (!silent) showLoading();
+    try {
     const { data, error } = await sb.from('v_admin_requisitions').select('*')
       .order('submitted_at', { ascending: false });
-    loading = false;
+    if (error) { loading = false; }
     if (error) {
       console.error(error);
-      if (!silent) showError(error.message);
+      showError(error.message);
       return;
     }
     rows = data || [];
+    const [pr, fin, approvals] = await Promise.all([
+      sb.from('v_requisition_procurement').select('*'),
+      sb.from('purchase_requests').select('id,finance_status,procurement_submitted_at'),
+      sb.from('requisition_approvals').select('workflow_id,decision,decided_at').order('decided_at',{ascending:false})
+    ]);
+    linked = new Map(); finance = new Map(); linkedError = !!(pr.error || fin.error);
+    for (const p of pr.data || []) { const k = `${p.source_table}:${p.requisition_id}`; if (!linked.has(k)) linked.set(k,[]); linked.get(k).push(p); }
+    for (const f of fin.data || []) finance.set(String(f.id),f);
+    const decisions = new Map(); for (const a of approvals.data || []) if (!decisions.has(String(a.workflow_id))) decisions.set(String(a.workflow_id),a.decision);
+    for (const r of rows) r.adminDecision = decisions.get(String(r.workflow_id));
+    $('#req-data-note').textContent = [linkedError ? 'Some purchasing progress could not be verified.' : '', approvals.error ? 'Some Admin decision history could not be verified.' : ''].filter(Boolean).join(' ');
+    loadFailed = false;
+    [search,deptSel,statusSel].forEach(e=>e.disabled=false);
     fillFilters(); render(); renderDashboard();
+    } catch(e) { showError(e.message || "Connection failed"); } finally { loading = false; }
   }
 
   function fillFilters() {
@@ -156,8 +212,9 @@
     deptSel.innerHTML = '<option value="">All departments</option>' +
       depts.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
     statusSel.innerHTML = '<option value="">All statuses</option>' +
-      Object.entries(STAGES).map(([k, [l]]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('');
-    deptSel.value = d; statusSel.value = s;
+      groups[activeGroup].map(k => `<option value="${esc(k)}">${esc(statusLabels[k])}</option>`).join('');
+    statusSel.hidden = groups[activeGroup].length === 1;
+    deptSel.value = depts.includes(d) ? d : ""; statusSel.value = groups[activeGroup].includes(s) ? s : "";
   }
 
   // ---------- Requisition Management page ----------
@@ -165,33 +222,40 @@
     const pending = r.source_status === 'Pending';
     return `<tr>
       <td class="primary-cell">${esc(r.reference)}</td><td>${esc(r.department)}</td>
-      <td>${esc(itemsText(r))}</td><td>${fmtDate(r.submitted_at)}</td><td>${stageBadge(stageOf(r))}</td>
+      <td>${esc(itemsText(r))}</td><td>${fmtDate(r.submitted_at)}</td><td>${sourceBadge(r)}<div class="secondary-cell">Admin: ${esc(decisionLabel(r))}</div></td>
       <td><div class="row-actions">
-        <button class="mini" data-act="view" data-id="${r.workflow_id}">View</button>
-        ${pending ? `<button class="mini approve" data-act="approve" data-id="${r.workflow_id}">Approve</button>
-                     <button class="mini reject" data-act="reject" data-id="${r.workflow_id}">Reject</button>` : ''}
+        <button class="mini" data-act="view" data-id="${r.workflow_id}">${pending ? 'Review' : 'View'}</button>
       </div></td></tr>`;
   }
 
   function render() {
+    if (loadFailed) return;
     const q = search.value.trim().toLowerCase();
+    groupBar.innerHTML = Object.keys(groups).map(g => `<button type="button" data-group="${g}" aria-pressed="${g===activeGroup}"><span>${g}</span><span class="req-count">${rows.filter(r=>inGroup(r,g)).length}</span></button>`).join('');
     const list = rows.filter(r =>
+      inGroup(r,activeGroup) &&
       (!deptSel.value || r.department === deptSel.value) &&
-      (!statusSel.value || stageOf(r) === statusSel.value) &&
+      (!statusSel.value || r.source_status === statusSel.value) &&
       (!q || [r.reference, r.department, r.title, itemsText(r)].join(' ').toLowerCase().includes(q)));
-    tbody.innerHTML = list.length ? list.map(rowHtml).join('')
-      : `<tr><td colspan="6" class="empty-msg">No requisitions found.</td></tr>`;
+    $("#req-queue-title").textContent = queueTitles[activeGroup];
+    $("#req-queue-count").textContent = `${list.length} ${list.length===1?"requisition":"requisitions"}`;
+    const filtered = !!(q || deptSel.value || statusSel.value);
+    const emptyTitle = filtered ? "No matching requisitions" : ({"For Approval":"You’re all caught up","In Progress":"No ongoing requisitions","Completed":"No completed requisitions yet","Rejected":"No rejected requisitions","All Records":"No requisitions yet"})[activeGroup];
+    const emptyNote = filtered ? "Try adjusting your search or filters." : ({"For Approval":"New requests awaiting Admin approval will appear here.","In Progress":"Approved requests awaiting fulfillment will appear here.","Completed":"Completed requests will appear here.","Rejected":"Rejected and declined requests will appear here.","All Records":"Submitted requests will appear here."})[activeGroup];
+    const pages = Math.max(1,Math.ceil(list.length/pageSize)); page = Math.min(page,pages);
+    tbody.innerHTML = list.length ? list.slice((page-1)*pageSize,page*pageSize).map(rowHtml).join('')
+      : `<tr><td colspan="6"><div class="req-empty"><span class="req-empty-icon" aria-hidden="true"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V2h6v2M9 10h6M9 14h6"/></svg></span><strong>${emptyTitle}</strong><p>${emptyNote}</p>${filtered?'<button type="button" class="mini" data-clear>Clear filters</button>':""}</div></td></tr>`;
 
+    pager.innerHTML = `<span>${list.length ? `${(page-1)*pageSize+1}–${Math.min(page*pageSize,list.length)} of ${list.length} records` : "0 records"}</span><div><button type="button" data-page="-1" ${page===1?'disabled':''}>Previous</button> <span>Page ${page} of ${pages}</span> <button type="button" data-page="1" ${page===pages?'disabled':''}>Next</button></div>`;
     const now = new Date(), sameMonth = d => d && new Date(d).getMonth() === now.getMonth()
       && new Date(d).getFullYear() === now.getFullYear();
     const set = (i, v) => { if (reqMetrics[i]) reqMetrics[i].textContent = v; };
-    set(0, rows.filter(r => stageOf(r) === 'Admin Review').length);
-    set(1, rows.filter(r => sameMonth(r.reviewed_at) && stageOf(r) !== 'Rejected').length);
-    set(2, rows.filter(r => stageOf(r) === 'Rejected').length);
-    set(3, rows.filter(r => stageOf(r) === 'Awaiting Procurement').length);
+    ['For Approval','In Progress','Completed','Rejected'].forEach((g,i)=>set(i,rows.filter(r=>inGroup(r,g)).length));
   }
 
-  [search, deptSel, statusSel].forEach(el => el.addEventListener(el === search ? 'input' : 'change', render));
+  [search, deptSel, statusSel].forEach(el => el.addEventListener(el === search ? 'input' : 'change', () => {page=1; render();}));
+  groupBar.addEventListener('click',e=>{const b=e.target.closest('[data-group]'); if(!b)return; activeGroup=b.dataset.group; page=1; statusSel.value=''; fillFilters(); render();});
+  pager.addEventListener('click',e=>{const b=e.target.closest('[data-page]'); if(!b||b.disabled)return; page+=Number(b.dataset.page); render();});
 
   // ---------- Dashboard (counters + awaiting-approval table) ----------
   function renderDashboard() {
@@ -199,6 +263,8 @@
     const now = new Date();
     const month = rows.filter(r => { const d = new Date(r.submitted_at);
       return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); }).length;
+    
+    
     if (dashVals[0]) dashVals[0].textContent = rows.length;
     if (dashFoots[0]) dashFoots[0].textContent = `${month} submitted this month`;
     if (dashVals[1]) dashVals[1].textContent = pending.length;
@@ -211,6 +277,7 @@
 
   // ---------- Row buttons ----------
   function onTableClick(e) {
+    if (e.target.closest('[data-clear]')) { search.value=deptSel.value=statusSel.value=""; page=1; render(); return; }
     if (e.target.closest('[data-retry]')) { load(); return; }
     const b = e.target.closest('button[data-act]'); if (!b) return;
     const r = rows.find(x => String(x.workflow_id) === b.dataset.id);
@@ -226,13 +293,14 @@
   // Everything shown comes from the database; nothing is invented.
   // ==========================================================================
   function closeModal() {
+    if (deciding) return;
     const m = $('#rw-modal'); if (m) m.remove();
     document.body.classList.remove('modal-open');
   }
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
   const section = (letter, title, body, id) =>
-    `<section class="rq-sec"><h3 class="rq-sec-title"><span class="rq-letter">${letter}</span>${esc(title)}</h3>
+    `<section class="rq-sec"><h3 class="rq-sec-title">${esc(title)}</h3>
      <div${id ? ` id="${id}"` : ''}>${body}</div></section>`;
 
   // ----- A. Request information -----
@@ -240,7 +308,6 @@
     const f = (label, value, wide) =>
       `<div class="rq-field${wide ? ' rq-wide' : ''}"><dt>${esc(label)}</dt><dd>${value}</dd></div>`;
     return `<dl class="rq-info">
-      ${f('Requisition no.', esc(r.reference))}
       ${f('Department', esc(r.department))}
       ${f('Submitted by', esc(r.submitted_by_name || '–'))}
       ${f('Date submitted', fmtDate(r.submitted_at))}
@@ -253,22 +320,37 @@
   // ----- B. Requested items -----
   function itemsHtml(r) {
     const items = r.items || [];
+    const pending = r.source_status === 'Pending' || (r.source_status === 'Rejected' && !items.some(i => Number(i.released)>0));
     if (!items.length) return '<div class="mut">No items on this requisition.</div>';
-    return `<div class="table-wrap"><table><thead><tr><th>ITEM NAME</th><th>SKU</th>
-      <th class="r">REQUESTED</th><th class="r">RELEASED</th><th class="r">REMAINING</th></tr></thead><tbody>` +
+    return `<div class="table-wrap"><table><thead><tr><th>ITEM</th><th class="r">REQUESTED</th>${pending ? '' : '<th class="r">RELEASED</th><th class="r">REMAINING</th>'}</tr></thead><tbody>` +
       items.map(i => {
         const req = Number(i.qty) || 0, rel = Number(i.released) || 0, rem = Math.max(0, req - rel);
-        return `<tr><td class="primary-cell">${esc(i.name)}</td><td>${esc(i.sku || '–')}</td>
-          <td class="r">${num(req)} ${esc(i.unit)}</td><td class="r">${num(rel)} ${esc(i.unit)}</td>
-          <td class="r"><b class="${rem > 0 ? 'rq-rem' : 'rq-done'}">${num(rem)} ${esc(i.unit)}</b></td></tr>`;
+        return `<tr><td class="primary-cell">${esc(i.name)}<div class="secondary-cell">${esc(i.sku || '–')}</div></td>
+          <td class="r">${num(req)} ${esc(i.unit)}</td>${pending ? '' : `<td class="r">${num(rel)} ${esc(i.unit)}</td><td class="r"><b class="${rem > 0 ? 'rq-rem' : 'rq-done'}">${num(rem)} ${esc(i.unit)}</b></td>`}</tr>`;
       }).join('') + '</tbody></table></div>';
+  }
+
+  function fulfillmentHtml(r) {
+    const items = r.items || [];
+    if (!items.length) return '<div class="mut">No item quantities recorded.</div>';
+    const totals = new Map();
+    for (const i of items) {
+      const unit = i.unit || 'Unit not recorded';
+      const t = totals.get(unit) || {req:0,rel:0,rem:0};
+      const q = Number(i.qty)||0, l = Number(i.released)||0;
+      t.req += q; t.rel += l; t.rem += Math.max(0,q-l); totals.set(unit,t);
+    }
+    return [...totals].map(([unit,t]) => {
+      const pct = t.req > 0 ? Math.min(100,Math.max(0,t.rel/t.req*100)) : 0;
+      return `<div class="rq-summary"><div class="rq-summary-grid">${[['Requested',t.req],['Released',t.rel],['Remaining',t.rem]].map(([label,value])=>`<div><span>${label}</span><strong>${num(value)}</strong><small>${esc(unit)}</small></div>`).join('')}</div><progress max="100" value="${pct}" aria-label="Released percentage"></progress><div class="mut">${num(pct)}% released</div>${r.source_status==='Completed' && t.rem>0 ? '<div class="error-msg">Completed status differs from recorded release quantities.</div>' : ''}</div>`;
+    }).join('');
   }
 
   // ----- C. Request progress (timeline from real records only) -----
   // History "to" stages mapped to readable events. null = already covered by another event.
   const HISTORY_EVENT = {
     'Admin Review': null,
-    'Rejected': 'Admin Rejected',
+    'Rejected': 'Request Rejected',
     'Inventory Validation': 'Inventory Checking',
     'Partially Released': 'Partially Released',
     'Awaiting Procurement': 'Procurement Forwarded',
@@ -332,7 +414,9 @@
 
   // ----- D. Procurement progress -----
   function procStatus(p) {
-    if (isDelivered(p)) return ['Delivery Received', 'pill--ok'];
+    if (p.delivery_status === 'With Issues') return ['Delivery Issues', 'pill--warn'];
+    if (p.delivery_status === 'Received' && p.accepted_qty == null) return ['Awaiting Inspection', 'pill--warn'];
+    if (isDelivered(p)) return ['Delivery Received', 'pill--proc'];
     if (p.delivery_code) return ['Awaiting Supplier Delivery', 'pill--warn'];
     if (p.po_code) return ['Purchase Order Created', 'pill--proc'];
     return ['Shortage Forwarded', 'pill--mut'];
@@ -356,7 +440,7 @@
     return `<div class="rq-state"><span class="pill ${overall[1]}">${esc(overall[0])}</span></div>
       <div class="table-wrap"><table><thead><tr><th>ITEM</th><th>PURCHASE REQUEST</th><th>PURCHASE ORDER</th><th>DELIVERY</th><th>STATUS</th></tr></thead><tbody>` +
       proc.map(p => { const [l, c] = procStatus(p); return `<tr><td>${esc(p.item)} × ${num(p.pr_qty)}</td>
-        <td>${esc(p.pr_code)}<div class="secondary-cell">${esc(p.pr_status)}</div></td>
+        <td>${esc(p.pr_code)}<div class="secondary-cell">${esc(p.pr_status)}${finance.get(String(p.pr_id))?.finance_status ? ' · Finance: '+esc(finance.get(String(p.pr_id)).finance_status) : ''}</div></td>
         <td>${p.po_code ? `${esc(p.po_code)}<div class="secondary-cell">${esc(p.po_status)} · ₱${num(p.po_total)}</div>` : '–'}</td>
         <td>${p.delivery_code ? `${esc(p.delivery_code)}<div class="secondary-cell">${esc(p.delivery_status)}${p.accepted_qty != null ? ' · accepted ' + num(p.accepted_qty) : ''}${p.received_date ? ' · ' + fmtDate(p.received_date) : ''}</div>` : '–'}</td>
         <td><span class="pill ${c}">${esc(l)}</span></td></tr>`; }).join('') +
@@ -365,14 +449,9 @@
 
   // ----- E. Admin decision -----
   function decisionFormHtml() {
-    return `<p class="mut rq-lead">This request is waiting for an Admin decision. Remarks are required when rejecting.</p>
-      <label for="rw-remarks" class="rq-label">Remarks</label>
-      <textarea id="rw-remarks" rows="3" placeholder="Add remarks (required when rejecting)"></textarea>
-      <div id="rw-msg" class="error-msg rq-msg" role="alert"></div>
-      <div class="rq-decide">
-        <button type="button" class="pri" id="rw-approve">Approve Request</button>
-        <button type="button" class="dng" id="rw-reject">Reject Request</button>
-      </div>`;
+    return `<label for="rw-remarks" class="rq-label">Decision remarks</label>
+      <textarea id="rw-remarks" rows="2" placeholder="Add remarks about this request..."></textarea>
+      <p class="mut rq-lead">Optional for approval. Required when rejecting (at least 5 characters).</p>`;
   }
   function decisionResultHtml(tl) {
     const ap = ((tl && tl.approvals) || []).slice().sort((a, b) => toTime(a.at) - toTime(b.at));
@@ -385,27 +464,36 @@
       <div class="rq-result-remarks"><span>Remarks</span>${last.remarks ? esc(last.remarks) : '<i class="mut">No remarks entered.</i>'}</div></div>`;
   }
 
+  function rejectionHtml(tl) {
+    const history = (tl.history || []).filter(h=>h.to==='Rejected').sort((a,b)=>toTime(a.at)-toTime(b.at));
+    const h = history[history.length-1];
+    if (!h) return '<p class="mut">No separate rejection history recorded.</p>';
+    return `<div class="rq-result"><strong>Recorded rejection event</strong><div>${esc(fmtStamp(h.at)||'Date not recorded')}</div><div>${esc(h.note||'Reason not recorded')}</div></div>`;
+  }
+
   async function openModal(r, mode) {
+    if (deciding) return;
     closeModal();
     const pending = r.source_status === 'Pending';
     const ov = document.createElement('div');
     ov.id = 'rw-modal'; ov.className = 'rq-overlay';
     ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-modal', 'true');
-    ov.innerHTML = `<div class="rq-dialog">
+    ov.innerHTML = `<div class="rq-dialog rq-review">
       <header class="rq-head">
-        <div><div class="rq-kicker">Requisition</div><h2>${esc(r.reference)}</h2>
+        <div><div class="rq-kicker">${pending ? 'Review requisition' : 'Requisition details'}</div><h2>${esc(r.reference)}</h2>
           <div class="panel-sub">${esc(r.department)} · ${esc(r.title || '')}</div></div>
-        <div class="rq-head-side">${progressBadge(stageOf(r))}
+        <div class="rq-head-side">${sourceBadge(r)}
           <button type="button" class="rq-x" id="rw-x" aria-label="Close">×</button></div>
       </header>
       <div class="rq-body">
-        ${section('A', 'Request Information', infoHtml(r))}
-        ${section('B', 'Requested Items', itemsHtml(r))}
-        ${section('C', 'Request Progress', '<div class="loading-msg">Loading…</div>', 'rw-timeline')}
-        ${section('D', 'Procurement Progress', '<div class="loading-msg">Loading…</div>', 'rw-proc')}
-        ${section('E', 'Admin Decision', pending ? decisionFormHtml() : '<div class="loading-msg">Loading…</div>', 'rw-decision')}
+        ${section('', 'Request details', infoHtml(r))}
+        ${section('', 'Requested products', itemsHtml(r))}
+        ${['Approved','Partial','Completed'].includes(r.source_status) ? section('', 'Fulfillment summary', fulfillmentHtml(r)) : ''}
+        ${pending ? section('', 'Decision', decisionFormHtml()) : section('', r.source_status === 'Rejected' ? 'Decision history' : 'Recorded decision', '<div class="loading-msg">Loading…</div>', 'rw-decision')}
+        ${pending ? '' : '<section class="rq-sec" id="rw-proc-section"><h3 class="rq-sec-title">Related purchasing</h3><div id="rw-proc">Loading…</div></section>'}
+        <details class="rq-history"><summary>Request history</summary><div id="rw-timeline">Loading…</div></details>
       </div>
-      <footer class="rq-foot"><button type="button" id="rw-close">Close</button></footer>
+      <footer class="rq-foot"><div id="rw-msg" class="error-msg" role="alert"></div><div class="rq-footer-actions"><button type="button" id="rw-close">${pending ? 'Cancel' : 'Close'}</button>${pending ? '<button type="button" class="rq-reject" id="rw-reject">Reject</button><button type="button" class="pri" id="rw-approve">Approve Request</button>' : ''}</div></footer>
     </div>`;
     document.body.appendChild(ov);
     document.body.classList.add('modal-open');
@@ -425,7 +513,7 @@
         .eq('source_table', r.source_table).eq('requisition_id', r.source_id).order('pr_id'),
       sb.rpc('rw_requisition_timeline', { p_workflow_id: r.workflow_id })
     ]);
-    if (!$('#rw-modal')) return;   // closed while loading
+    if ($('#rw-modal') !== ov) return;   // closed while loading
 
     const proc = pRes.error ? null : (pRes.data || []);
     const tl = tRes.error ? null : (tRes.data || { approvals: [], history: [] });
@@ -435,9 +523,10 @@
     const tlBox = $('#rw-timeline'), prBox = $('#rw-proc'), dcBox = $('#rw-decision');
     if (tlBox) tlBox.innerHTML = tl ? timelineHtml(buildEvents(r, tl, proc || []))
       : '<div class="error-msg">Could not load request progress.</div>';
-    if (prBox) prBox.innerHTML = proc ? procurementHtml(r, proc)
+    if (prBox && proc && !proc.length) $('#rw-proc-section').hidden = true;
+    else if (prBox) prBox.innerHTML = proc ? procurementHtml(r, proc)
       : '<div class="error-msg">Could not load procurement progress.</div>';
-    if (dcBox && !pending) dcBox.innerHTML = tl ? decisionResultHtml(tl)
+    if (dcBox && !pending) dcBox.innerHTML = tl ? decisionResultHtml(tl) + (r.source_status === 'Rejected' ? rejectionHtml(tl) : '')
       : '<div class="error-msg">Could not load the Admin decision.</div>';
   }
 
@@ -447,10 +536,21 @@
     const remarks = ($('#rw-remarks').value || '').trim(), msg = $('#rw-msg');
     if (decision === 'Rejected' && remarks.length < 5) { msg.textContent = 'Enter a rejection reason (at least 5 characters).'; return; }
     msg.textContent = '';
+    const confirm = document.createElement('dialog');
+    confirm.className = 'rq-confirm';
+    confirm.innerHTML = `<h3>${decision === 'Approved' ? 'Approve requisition?' : 'Reject requisition?'}</h3><p>${esc(r.reference)} ${decision === 'Approved' ? 'will be forwarded to Inventory for stock review.' : 'will be rejected with your recorded remarks.'}</p><form method="dialog"><button value="cancel">Cancel</button><button class="${decision === 'Approved' ? 'pri' : 'dng'}" value="confirm">${decision === 'Approved' ? 'Approve' : 'Reject'}</button></form>`;
+    document.body.appendChild(confirm);
     deciding = true;
+    const confirmed = await new Promise(resolve => { confirm.addEventListener('close', () => resolve(confirm.returnValue === 'confirm'), {once:true}); confirm.showModal(); });
+    confirm.remove();
+    if (!confirmed) { deciding = false; return; }
     const btns = document.querySelectorAll('#rw-modal button'); btns.forEach(b => b.disabled = true);
-    const { error } = await sb.rpc('rw_admin_decide', {
-      p_source: r.source_table, p_source_id: r.source_id, p_decision: decision, p_remarks: remarks });
+    let error;
+    const action = $(decision === 'Approved' ? '#rw-approve' : '#rw-reject');
+    const original = action.textContent; action.textContent = decision === 'Approved' ? 'Approving…' : 'Rejecting…';
+    try { ({error} = await sb.rpc('rw_admin_decide', {
+      p_source: r.source_table, p_source_id: r.source_id, p_decision: decision, p_remarks: remarks })); } catch (e) { error = e; }
+    action.textContent = original;
     deciding = false;
     if (error) { msg.textContent = error.message; btns.forEach(b => b.disabled = false); return; }
     closeModal();
@@ -474,6 +574,10 @@
       .on('postgres_changes', { event: '*', schema: 'public', table: 'marketing_requisition_items' }, soft)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_requisition_checks' }, soft)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_purchase_requests' }, soft)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'logistics_requisitions' }, soft)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_requests' }, soft)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'purchase_orders' }, soft)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'deliveries' }, soft)
       .subscribe();
   } catch (e) { console.warn('Live updates unavailable:', e); }
 
