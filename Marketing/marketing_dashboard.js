@@ -106,7 +106,7 @@
 
   const REQ_BADGE = { Pending: "badge-yellow", Approved: "badge-green", Rejected: "badge-red", Completed: "badge-blue", Partial: "badge-yellow" };
   const statusBadge = s => `<span class="badge ${REQ_BADGE[s] || "badge-blue"}">${esc(s)}</span>`;
-  const DESIGN_BADGE = { Ongoing: "badge-yellow", Approved: "badge-blue", Completed: "badge-green" };
+  const DESIGN_BADGE = { Draft: "badge-blue", Ongoing: "badge-yellow", Approved: "badge-blue", Completed: "badge-green" };
   const designBadge = s => `<span class="badge ${DESIGN_BADGE[s] || "badge-yellow"}">${esc(s)}</span>`;
   const pill = t => `<span class="badge ${t.badge}">${esc(t.label)}</span>`;
   const stockBadge = s => s === "out" ? '<span class="badge badge-red">Out of Stock</span>'
@@ -252,6 +252,7 @@
   }
   const designStats = () => ({
     total: state.designs.length,
+    drafts: state.designs.filter(p => p.status === "Draft").length,
     ongoing: state.designs.filter(p => p.status === "Ongoing").length,
     approved: state.designs.filter(p => p.status === "Approved").length,
     completed: state.designs.filter(p => p.status === "Completed").length
@@ -270,8 +271,8 @@
 
   /* Where a design project is in the Admin -> Inventory -> Purchasing flow */
   function designTrack(d) {
-    const approved = d.status !== "Ongoing";
-    const admin = approved ? { badge: "badge-green", label: "Approved", note: d.adminRemarks || "Approved by Admin" }
+    const approved = ["Approved", "Completed"].includes(d.status);
+    const admin = d.status === "Draft" ? { badge: "badge-blue", label: "Draft", note: "Not submitted to Admin" } : approved ? { badge: "badge-green", label: "Approved", note: d.adminRemarks || "Approved by Admin" }
       : d.returned ? { badge: "badge-red", label: "Returned", note: d.adminRemarks || "Revise the project and resubmit." }
       : { badge: "badge-yellow", label: "Pending", note: "Sent by the " + (d.submittedFrom || DEPT_FROM) + " · waiting for Admin approval" };
     let inv, pur;
@@ -840,7 +841,7 @@
   function designCard(p) {
     const cover = urlOf(p.coverPath);
     const thumb = cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : `<div class="thumb-ph">${esc(initials(p.name))}</div>`;
-    const hint = p.status === "Ongoing" ? (p.returned ? "Returned by Admin · revise and resubmit" : "Sent by the " + p.submittedFrom + " · waiting for Admin approval") : "";
+    const hint = p.status === "Draft" ? "Saved draft · edit before submitting" : p.status === "Ongoing" ? (p.returned ? "Returned by Admin · revise and resubmit" : "Sent by the " + p.submittedFrom + " · waiting for Admin approval") : "";
     const low = lowProductCount(p);
     return `<article class="design-card" data-open="${p.id}">
       <div class="design-thumb">${thumb}</div>
@@ -858,16 +859,16 @@
   function pageDesigns(view) {
     const st = designStats();
     view.innerHTML = `
-    <div class="page">
+    <div class="page project-page">
       <header class="page-header page-header-row"><div><h1>Project Designs</h1><p>Plan and track your business' product designs here, then send the whole design, with its products, to Admin for approval.</p></div>
         <button type="button" class="btn btn-dark" id="newProject">+ New Project</button></header>
-      <section class="grid grid-4">${[["Total Projects", st.total, "All design projects"], ["Ongoing", st.ongoing, "Waiting for Admin approval"],
+      <section class="grid project-stats">${[["Total Projects", st.total, "All design projects"], ["Drafts", st.drafts, "Not submitted"], ["Ongoing", st.ongoing, "Waiting for Admin approval"],
         ["Approved", st.approved, "Approved, not yet made"], ["Completed", st.completed, "Product is made"]].map(c =>
         `<article class="stat-card"><p class="stat-label">${c[0]}</p><p class="stat-value">${c[1]}</p><p class="stat-note">${c[2]}</p></article>`).join("")}</section>
       <div class="toolbar">
         <input type="text" id="dQ" class="search-input" placeholder="Search projects" value="${esc(dFilters.q)}">
         <select id="dStatus" class="select-input"><option value="">All statuses</option>
-          ${["Ongoing", "Approved", "Completed"].map(s => `<option${dFilters.status === s ? " selected" : ""}>${s}</option>`).join("")}</select>
+          ${["Draft", "Ongoing", "Approved", "Completed"].map(s => `<option${dFilters.status === s ? " selected" : ""}>${s}</option>`).join("")}</select>
         <select id="dCat" class="select-input"><option value="">All categories</option>${categoryList().map(c =>
           `<option${norm(dFilters.category) === norm(c) ? " selected" : ""}>${esc(c)}</option>`).join("")}</select>
       </div>
@@ -977,7 +978,7 @@
         <div class="demo-btns">${sims.map(s => `<button type="button" class="btn btn-light btn-sm" data-sim="${s[0]}">${s[1]}</button>`).join("")}</div></div>` : ""}
       <div class="modal-actions">
         <button type="button" class="btn btn-danger" data-delete>Archive</button>
-        ${p.status !== "Ongoing" ? `<button type="button" class="btn btn-light" data-toggle>${p.status === "Completed" ? "Set back to approved" : "Mark as completed"}</button>` : ""}
+        ${["Approved", "Completed"].includes(p.status) ? `<button type="button" class="btn btn-light" data-toggle>${p.status === "Completed" ? "Set back to approved" : "Mark as completed"}</button>` : ""}
         <button type="button" class="btn btn-light" data-edit>${p.returned ? "Edit &amp; resubmit" : "Edit"}</button>
         <button type="button" class="btn btn-light" data-close>Close</button>
       </div>`, { wide: true, onClose: () => { if (onSynced === refreshStock) onSynced = null; } });
@@ -1047,26 +1048,27 @@
 
   function openDesignForm(id) {
     const existing = id ? getDesign(id) : null;
-    const locked = !!existing && existing.status !== "Ongoing";   // approved products cannot change
+    const locked = !!existing && ["Approved", "Completed"].includes(existing.status);
+    const canDraft = !existing || existing.status === "Draft" || existing.returned;   // approved products cannot change
     const s = existing ? {
       name: existing.name, category: existing.category, status: existing.status, progress: existing.progress,
       description: existing.description, requirements: existing.requirements,
       materials: existing.materials.map(x => ({ name: x.name, qty: x.qty, sku: x.sku, unit: x.unit })),
       files: existing.files.map(f => ({ name: f.name, size: f.size, type: f.type, path: f.path })),
       cover: existing.coverPath ? { path: existing.coverPath, url: urlOf(existing.coverPath) } : null, removed: []
-    } : { name: "", category: "", status: "Ongoing", progress: 0, description: "", requirements: "",
+    } : { name: "", category: "", status: "Draft", progress: 0, description: "", requirements: "",
           materials: [{ name: "", qty: "" }], files: [], cover: null, removed: [] };
 
-    const saveLabel = !existing ? "Submit to Admin" : existing.returned ? "Save & resubmit" : "Save changes";
+    const saveLabel = canDraft ? "Submit to Admin" : "Save changes";
     const statusField = locked
       ? `<div class="field"><label>Status</label><select name="status">
            <option value="Approved"${existing.status === "Approved" ? " selected" : ""}>Approved (in production)</option>
            <option value="Completed"${existing.status === "Completed" ? " selected" : ""}>Completed (product is made)</option></select></div>`
-      : `<div class="field"><label>Status</label><input type="text" value="Ongoing — waiting for Admin approval" disabled></div>`;
+      : `<div class="field"><label>Status</label><input type="text" value="${canDraft ? "Draft — not submitted" : "Ongoing — waiting for Admin approval"}" disabled></div>`;
 
     const m = modal(`
       <h2 class="modal-title">${existing ? "Edit Design Project" : "New Design Project"}</h2>
-      ${!existing ? `<div class="remark">The whole project — design details, files and every product below — is sent to Admin <b>from the ${DEPT_FROM}</b> for approval. Its status starts as <b>Ongoing</b> and changes to <b>Approved</b> once Admin approves.</div>` : ""}
+      ${!existing ? `<div class="remark">Save as Draft to keep your project editable. Submit to Admin only when it is ready for approval.</div>` : ""}
       ${existing && existing.returned ? `<div class="remark remark-bad"><b>Returned by Admin:</b> ${esc(existing.adminRemarks || "Please revise and resubmit.")}</div>` : ""}
       <form id="designForm" novalidate>
         <h3 class="sub-title" style="margin-top:6px">Cover photo</h3>
@@ -1099,6 +1101,7 @@
         <p class="muted" style="margin-top:8px">Up to ${MAX_FILES} files, 10 MB each. Files are stored securely in your database.</p>
         <div class="form-error" id="dError" hidden></div>
         <div class="modal-actions"><button type="button" class="btn btn-light" data-close>Cancel</button>
+          ${canDraft ? `<button type="submit" class="btn btn-light" id="dDraft">Save as Draft</button>` : ""}
           <button type="submit" class="btn btn-dark" id="dSave">${saveLabel}</button></div>
       </form>`, { wide: true });
 
@@ -1220,6 +1223,7 @@
 
     f.addEventListener("submit", async e => {
       e.preventDefault();
+      const savingDraft = canDraft && e.submitter !== m.querySelector("#dSave");
       const name = f.pname.value.trim();
       let category = f.category.value.replace(/\s+/g, " ").trim();
       const errors = [];
@@ -1236,7 +1240,7 @@
       let mats = s.materials;
       if (!locked) {
         mats = s.materials.filter(r => String(r.name || "").trim() || r.qty);
-        if (!mats.length) add("Add at least one product.");
+        if (!mats.length && !savingDraft) add("Add at least one product.");
         const seenMats = {};
         mats.forEach(r => {
           const nm = String(r.name || "").trim();
@@ -1250,18 +1254,19 @@
       errEl.hidden = true;
 
       s.name = name; s.category = category;
-      s.status = locked ? f.status.value : "Ongoing";
+      s.status = locked ? f.status.value : savingDraft ? "Draft" : "Ongoing";
       s.progress = f.progress.value;
       s.description = f.description.value; s.requirements = f.requirements.value;
       s.materials = mats;
 
       const btn = m.querySelector("#dSave");
-      btn.disabled = true; btn.textContent = "Saving…";
+      const draftBtn = m.querySelector("#dDraft");
+      btn.disabled = true; if (draftBtn) draftBtn.disabled = true; btn.textContent = "Saving…";
       const ok = await act(async () => { await persistDesign(s, existing ? existing.id : null); });
-      if (!ok) { btn.disabled = false; btn.textContent = saveLabel; return; }
+      if (!ok) { btn.disabled = false; if (draftBtn) draftBtn.disabled = false; btn.textContent = saveLabel; return; }
       m.close();
       await act(reload);
-      toast(!existing ? "Project sent to Admin from the " + DEPT_FROM + " for approval." : existing.returned ? "Project resubmitted to Admin." : "Project updated.");
+      toast(savingDraft ? "Draft saved. You can edit it before submitting." : canDraft ? "Project submitted to Admin for approval." : "Project updated.");
     });
     f.pname.focus();
   }
@@ -1286,7 +1291,7 @@
   function newDesignProducts() {
     const rows = [];
     state.designs.forEach(d => {
-      if (d.status === "Completed") return;
+      if (["Completed", "Draft"].includes(d.status)) return;
       d.materials.forEach(x => {
         if (!productFor(x)) rows.push({ name: x.name, qty: x.qty, project: d.name, status: d.status, designId: d.id });
       });
