@@ -19,10 +19,7 @@ const DEPARTMENT_ROUTES = {
 const EMAIL_DOMAINS = ["@pynx.web", "@phynx.web"];
 
 /* Usernames whose email does not follow the normal pattern */
-const EMAIL_OVERRIDES = {
-    "logictics": "logictics@pynx.web",
-    "logistics": "logictics@pynx.web"
-};
+const EMAIL_OVERRIDES = {};
 
 /* Messages for when a department page sends the user back here */
 const REASON_MESSAGES = {
@@ -189,3 +186,5 @@ loginForm.addEventListener("submit", async function (event) {
         setLoading(false);
     }
 });
+const togglePassword=document.getElementById('togglePassword');
+togglePassword.addEventListener('click',()=>{const show=passwordInput.type==='password';passwordInput.type=show?'text':'password';togglePassword.setAttribute('aria-pressed',String(show));togglePassword.setAttribute('aria-label',show?'Hide password':'Show password');document.getElementById('eyeSlash').toggleAttribute('hidden',!show);});

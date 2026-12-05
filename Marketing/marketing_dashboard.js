@@ -25,7 +25,6 @@
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
   const MAX_COVER_BYTES = 5 * 1024 * 1024;
   const PROJECT_OTHER = "Departmental / Daily Use";
-  const DEFAULT_CATEGORIES = ["Cups", "Bikini"];   // starting categories; staff can type new ones
   const DEPT_FROM = "Marketing Department";
   const LOW_STYLE = ' style="color:#b03030;font-weight:700"';
 
@@ -166,13 +165,13 @@
     return new Promise(resolve => {
       let done = false;
       const m = modal(
-        `<h2 class="modal-title">Delete this project permanently?</h2>
-         <div class="remark remark-bad"><b>Warning:</b> This cannot be undone. Once deleted, the project can never be recovered.</div>
-         <p class="modal-text">You are about to delete <b>${esc(p.name)}</b> (${esc(p.id)}). Its ${plural(p.materials.length, "product")}, ${plural(p.files.length, "file")} and cover photo will be removed for good. Past requisitions keep their records.</p>
+        `<h2 class="modal-title">Archive this project?</h2>
+         <div class="remark remark-bad"><b>Warning:</b> This hides the project while preserving its history.</div>
+         <p class="modal-text">You are about to delete <b>${esc(p.name)}</b> (${esc(p.id)}). Its ${plural(p.materials.length, "product")}, ${plural(p.files.length, "file")} and cover photo will be retained in the database. Past requisitions keep their records.</p>
          <div class="field" style="margin-top:14px"><label>Type <b>${esc(p.name)}</b> to confirm</label>
            <input type="text" id="delConfirm" autocomplete="off" placeholder="Project name"></div>
          <div class="modal-actions"><button type="button" class="btn btn-light" data-close>Cancel</button>
-           <button type="button" class="btn btn-danger" id="delYes" disabled>Delete permanently</button></div>`,
+           <button type="button" class="btn btn-danger" id="delYes" disabled>Archive project</button></div>`,
         { onClose: () => { if (!done) { done = true; resolve(false); } } });
       const input = m.querySelector("#delConfirm");
       const yes = m.querySelector("#delYes");
@@ -225,7 +224,8 @@
   const getDesign = id => state.designs.find(d => d.id === id) || null;
 
   const categoryList = () => {
-    const out = DEFAULT_CATEGORIES.slice();
+    const out = [];
+    state.catalog.forEach(p => { if(p.category && !out.some(c=>norm(c)===norm(p.category))) out.push(p.category); });
     state.designs.forEach(d => { if (d.category && !out.some(c => norm(c) === norm(d.category))) out.push(d.category); });
     return out;
   };
@@ -342,7 +342,7 @@
     const [c, r, d, n, s, pr] = await Promise.all([
       sb.from("inventory_products").select("sku,name,category,unit,qty,min_level,supplier,location").eq("archived", false).order("name"),
       sb.from("marketing_requisitions").select("*, items:marketing_requisition_items(*), events:marketing_requisition_events(*)").order("created_at", { ascending: false }),
-      sb.from("marketing_designs").select("*, materials:marketing_design_materials(*), files:marketing_design_files(*)").order("updated_at", { ascending: false }),
+      sb.from("marketing_designs").select("*, materials:marketing_design_materials(*), files:marketing_design_files(*)").eq("archived", false).order("updated_at", { ascending: false }),
       sb.from("marketing_notifications").select("*").order("created_at", { ascending: false }).limit(200),
       sb.from("marketing_settings").select("project_notifications").eq("user_id", state.userId).maybeSingle(),
       sb.from("purchasing_requests").select("*").order("created_at", { ascending: false })
@@ -586,8 +586,8 @@
 
         <article class="card card-lg">
           <h2 class="card-title">Notifications <span class="count-badge">${unreadCount()}</span></h2>
-          <ul class="notif-list">${notifs.length ? notifs.map(n =>
-            `<li><span class="notif-text${n.read ? "" : " unread"}">${esc(n.text)}</span><span class="badge badge-${n.tone}">${esc(n.source)}</span></li>`).join("")
+          <ul class="notif-list dashboard-notifications">${notifs.length ? notifs.map(n =>
+            `<li class="${n.read ? "" : "is-unread"}"><span class="notif-dot" aria-hidden="true"></span><div class="notif-body"><div class="notif-meta"><span class="badge badge-${n.tone}">${esc(n.source)}</span><small>${esc(fmtDateTime(n.at))}</small></div><span class="notif-text">${esc(n.text)}</span></div></li>`).join("")
             : '<li class="muted">No notifications yet.</li>'}</ul>
           <a class="link-more" href="#notifications">View all notifications &rarr;</a>
         </article>
@@ -976,7 +976,7 @@
       ${sims.length ? `<div class="demo-box"><p><b>Demo tools</b> — pretend to be another department to see how this project moves forward. Remove when the Admin, Inventory and Purchasing pages are connected.</p>
         <div class="demo-btns">${sims.map(s => `<button type="button" class="btn btn-light btn-sm" data-sim="${s[0]}">${s[1]}</button>`).join("")}</div></div>` : ""}
       <div class="modal-actions">
-        <button type="button" class="btn btn-danger" data-delete>Delete</button>
+        <button type="button" class="btn btn-danger" data-delete>Archive</button>
         ${p.status !== "Ongoing" ? `<button type="button" class="btn btn-light" data-toggle>${p.status === "Completed" ? "Set back to approved" : "Mark as completed"}</button>` : ""}
         <button type="button" class="btn btn-light" data-edit>${p.returned ? "Edit &amp; resubmit" : "Edit"}</button>
         <button type="button" class="btn btn-light" data-close>Close</button>
@@ -1004,12 +1004,11 @@
         const ok = await confirmDeleteProject(cur);
         if (!ok) return;
         await act(async () => {
-          const { data, error } = await sb.from("marketing_designs").delete().eq("id", id).select("id");
+          const { error } = await sb.rpc("pynx_archive_design", {p_id:id});
           if (error) throw error;
-          if (!data || !data.length) throw new Error("You do not have permission to delete this project.");
-          removeFiles([cur.coverPath].concat(cur.files.map(f => f.path)).filter(Boolean));
+
           m.close(); await reload();
-        }, "Project deleted permanently.");
+        }, "Project archived.");
       }
     });
   }
@@ -1304,7 +1303,7 @@
     <div class="page">
       <header class="page-header"><h1>Products &amp; Materials</h1><p>Existing products from Inventory, updated live, plus new products that your ongoing design projects need. Low stock shows in red. This page is view-only.</p></header>
       ${state.catalogError ? '<div class="notice">The product list could not be loaded. Make sure the Inventory SQL was run in Supabase.</div>' : ""}
-      <section class="grid grid-4">${[["Existing Products", state.catalog.length, "Registered by Inventory"], ["In Stock", count("ok"), "Available right now"],
+      <section class="grid grid-4">${[["Existing Products", state.catalog.length, "Registered through Marketing approval"], ["In Stock", count("ok"), "Available right now"],
         ["Low / Out of Stock", count("low") + count("out"), "Limited or unavailable"], ["New Design Products", newCount, "From ongoing design projects"]].map(c =>
         `<article class="stat-card"><p class="stat-label">${c[0]}</p><p class="stat-value"${c[0] === "Low / Out of Stock" && c[1] > 0 ? LOW_STYLE : ""}>${c[1]}</p><p class="stat-note">${c[2]}</p></article>`).join("")}</section>
 

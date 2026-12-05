@@ -1192,70 +1192,13 @@
     const saveButton = document.querySelector('#layer .pri');
     if (saveButton) saveButton.disabled = true;
 
-    // 1. Save the inspection to Logistics
-    const { error } = await sb
-        .from('deliveries')
-        .update({
-            actual_received_qty: actual,
-            accepted_qty: accepted,
-            damaged_qty: damaged,
-            missing_qty: missing,
-            inspection_notes: notes || null,
-            inspected_by: ME.id,
-            inspected_at: new Date().toISOString(),
-            status: hasIssues ? 'With Issues' : 'Completed'
-        })
-        .eq('id', delivery._id);
-
+    const { error } = await sb.rpc('rw_inspect_delivery', {
+        p_delivery_id: delivery._id, p_received: actual, p_damaged: damaged, p_notes: notes || ''
+    });
     if (error) {
-        console.error('Inspection error:', error);
         if (saveButton) saveButton.disabled = false;
         toast('Could not save inspection: ' + error.message);
         return;
-    }
-
-    // 2. Determine Purchase Order status
-    const poStatus = hasIssues
-        ? 'Received with Issues'
-        : 'Received';
-
-    // 3. Update the related Purchase Order
-    const { data: updatedPO, error: poError } = await sb
-        .from('purchase_orders')
-        .update({ status: poStatus })
-        .eq('id', delivery.purchase_order_id)
-        .select('id, code, status');
-
-    if (poError) {
-        console.error('Purchase Order status error:', poError);
-        if (saveButton) saveButton.disabled = false;
-        toast('Inspection saved, but PO update failed: ' + poError.message);
-        return;
-    }
-
-    if (!updatedPO || updatedPO.length === 0) {
-        console.error('No Purchase Order row was updated.');
-        if (saveButton) saveButton.disabled = false;
-        toast('Inspection saved, but PO was not updated.');
-        return;
-    }
-
-    console.log('Purchase Order successfully updated:', updatedPO[0]);
-
-    // 4. Create discrepancy record if necessary
-    if (hasIssues) {
-        const issue = [
-            missing > 0 ? `${missing} missing` : '',
-            damaged > 0 ? `${damaged} damaged` : '',
-            notes
-        ].filter(Boolean).join(' — ');
-
-        const issueError = await addIssue(delivery, issue);
-
-        if (issueError) {
-            console.error('Discrepancy error:', issueError);
-            toast('Inspection saved, but discrepancy report failed: ' + issueError.message);
-        }
     }
 
     // 5. Finish

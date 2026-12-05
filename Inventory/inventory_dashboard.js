@@ -15,7 +15,6 @@
   const ALLOWED_DEPARTMENTS = ['inventory'];
   const REQ_DEPT = 'Marketing & Design';
   const PRODUCT_CATEGORIES = ['Bikini', 'Cap'];
-  const PRODUCT_SUPPLIER = 'House of Fabrics';
   const STOCKIN_PREFIX = 'Delivery stock-in: ';
 
   const CFG = {
@@ -630,7 +629,7 @@
   }
 
   /* ---------------------------------------------------------------------
-     PRODUCTS (add, edit, request purchasing, archive)
+     PRODUCTS (edit, request purchasing, archive)
      --------------------------------------------------------------------- */
   const pf = { q: '', category: '', status: '', sort: 'name' };
 
@@ -703,7 +702,6 @@
           <select id="p-sort" aria-label="Sort">
             ${options([['name', 'Sort: Name'], ['sku', 'Sort: SKU'], ['qty', 'Sort: Stock (low first)'], ['cost', 'Sort: Unit cost']], pf.sort)}
           </select>
-          <button class="pri" type="button" data-act="add">+ Add product</button>
         </div>
         <div id="p-table"></div>
         <p class="mut" id="p-count" style="margin:10px 0 0"></p>
@@ -736,7 +734,6 @@
 
     on(root, 'click', '[data-act]', el => {
       const sku = el.dataset.sku;
-      if (el.dataset.act === 'add') productForm(null);
       if (el.dataset.act === 'edit') productForm(sku);
       if (el.dataset.act === 'archive') setArchived(sku);
       if (el.dataset.act === 'request') purchaseForm(sku);
@@ -769,28 +766,29 @@
     return null;
   }
 
-  /* The SKU of a new product is created by the database (INV-001, INV-002, ...) */
+  /* Edit an existing registered product only. */
   function productForm(sku) {
-    const p = sku ? findProduct(sku) : null;
-    if (sku && !p) return;
-    const v = p || { sku: '', name: '', supplier: PRODUCT_SUPPLIER, category: PRODUCT_CATEGORIES[0], location: 'Main Storage', unit: 'pcs', qty: 0, min_level: 0, unit_cost: 0 };
+    const p = findProduct(sku);
+    if (!sku || !p) return;
+    const v = p;
+    const categories = [...new Set([...PRODUCT_CATEGORIES, ...state.products.map(x => x.category), v.category])].filter(Boolean);
     const units = [...new Set(['pcs', 'meters', 'packs', 'liters', 'rolls', 'kg', ...state.products.map(x => x.unit), v.unit])].filter(Boolean);
 
     const m = modal(`
-      <h2>${p ? 'Edit product' : 'Add product'}</h2>
+      <h2>Edit product</h2>
       <form id="pform" novalidate>
         <label for="f-sku">SKU</label>
-        <input id="f-sku" value="${p ? esc(v.sku) : ''}" placeholder="Assigned automatically when saved" readonly>
+        <input id="f-sku" value="${esc(v.sku)}" readonly>
         <label for="f-name">Product name *</label>
         <input id="f-name" name="name" value="${esc(v.name)}" required>
         <div class="two">
           <div><label for="f-cat">Category *</label>
-            <select id="f-cat" name="category" required>${options(PRODUCT_CATEGORIES.map(c => [c, c]), v.category)}</select></div>
+            <select id="f-cat" name="category" required>${options(categories.map(c => [c, c]), v.category)}</select></div>
           <div><label for="f-unit">Unit *</label>
             <select id="f-unit" name="unit" required>${options(units.map(u => [u, u]), v.unit)}</select></div>
         </div>
         <div class="two">
-          <div><label for="f-sup">Supplier</label><input id="f-sup" name="supplier" value="${PRODUCT_SUPPLIER}" readonly></div>
+          <div><label for="f-sup">Supplier</label><input id="f-sup" name="supplier" value="${esc(v.supplier)}" readonly></div>
           <div><label for="f-loc">Storage location</label><input id="f-loc" name="location" value="${esc(v.location)}"></div>
         </div>
         <div class="two">
@@ -799,9 +797,7 @@
         </div>
         <label for="f-cost">Unit cost (${CFG.currency})</label>
         <input id="f-cost" name="unit_cost" type="number" min="0" step="any" value="${esc(v.unit_cost)}">
-        <div class="hint">${p
-          ? 'Changing the on hand quantity is saved as a stock adjustment in the movement history.'
-          : 'The SKU is created automatically. The on hand quantity you enter is saved as the opening stock of this product.'}</div>
+        <div class="hint">Changing the on hand quantity is saved as a stock adjustment in the movement history.</div>
         <p class="acts" style="margin-top:16px">
           <button type="button" data-close>Cancel</button>
           <button type="submit" class="pri" id="f-save">Save</button>
@@ -815,7 +811,7 @@
       const d = Object.fromEntries(new FormData(ev.target));
       const row = {
         name: String(d.name || '').trim(),
-        supplier: PRODUCT_SUPPLIER,
+        supplier: p.supplier,
         category: String(d.category || '').trim(),
         location: String(d.location || '').trim(),
         unit: String(d.unit || '').trim(),
@@ -825,48 +821,24 @@
       const newQty = Number(d.qty) || 0;
 
       if (!row.name) return toast('Product name is required');
-      if (!PRODUCT_CATEGORIES.includes(row.category)) return toast('Category must be Bikini or Cap');
+      if (!categories.includes(row.category)) return toast('Select a valid category');
       if (!row.unit) return toast('Unit is required');
       if (row.min_level < 0 || row.unit_cost < 0 || newQty < 0) return toast('Numbers cannot be negative');
 
       const btn = $('#f-save', m);
       btn.disabled = true;
 
-      /* EDIT: saved in the database in one step (details + quantity adjustment) */
-      if (p) {
+      /* Save changes to the existing product only. */
+      try {
         const err = await saveProductEdit(p, row, newQty);
         if (err) { btn.disabled = false; return toast(err); }
         closeModal();
         toast('Product updated and saved to the database');
         refresh();
-        return;
-      }
-
-      /* ADD: new product row; its opening quantity is recorded as a stock movement */
-      const res = await sb.from('inventory_products').insert(row).select();
-      if (res.error) {
+      } catch (err) {
         btn.disabled = false;
-        return toast(res.error.code === '23505' ? 'This product already exists' : res.error.message);
+        toast(err.message || String(err));
       }
-      if (!res.data || !res.data.length) {
-        btn.disabled = false;
-        return toast('You do not have permission to save products.');
-      }
-
-      if (newQty > 0) {
-        const mres = await sb.from('inventory_movements').insert(
-          { type: 'in', sku: res.data[0].sku, qty: newQty, party: 'Opening balance', reference: 'New product' });
-        if (mres.error) {
-          closeModal();
-          toast('Product saved, but the quantity was not changed: ' + mres.error.message);
-          refresh();
-          return;
-        }
-      }
-
-      closeModal();
-      toast('Product added');
-      refresh();
     });
   }
 
@@ -948,7 +920,7 @@
     added: 'Delivery added to Inventory Products.',
     done: 'This delivery is already in Inventory Products.',
     'no-accepted': 'Enter the accepted quantity first.',
-    'no-product': 'No product in Products matches this delivery. Add the product first, using the same name as the purchase order.',
+    'no-product': 'No product in Products matches this delivery. Ask Marketing to register the matching product first.',
     'not-inspected': 'Logistics has not finished inspecting this delivery yet.',
     missing: 'Delivery not found.'
   };
@@ -1069,7 +1041,7 @@
           action = pill('ok', 'Added to inventory');
         } else {
           const hint = accepted <= 0 ? 'Enter the accepted quantity'
-            : (!product && !linked ? 'Product not matched · add it in Products first' : 'Not added yet · press Add to stock');
+            : (!product && !linked ? 'Product not matched · contact Marketing for registration' : 'Not added yet · press Add to stock');
           action = `<div class="acts left">
             <input type="number" class="dq" min="0" step="any" value="${accepted > 0 ? esc(accepted) : ''}" placeholder="Accepted qty" style="width:110px" aria-label="Accepted quantity">
             <button type="button" class="sm pri" data-stockin="${esc(d.id)}">Add to stock</button>

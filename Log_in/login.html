@@ -95,13 +95,13 @@
                             <label for="password">Password</label>
                         </div>
 
-                        <input
+                        <div class="password-wrap"><input
                             type="password"
                             id="password"
                             placeholder="Enter your password"
                             autocomplete="current-password"
                             required
-                        >
+                        ><button type="button" id="togglePassword" aria-label="Show password" aria-pressed="false"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><path id="eyeSlash" d="M3 3l18 18" hidden/></svg></button></div>
                     </div>
 
                     <p id="errorMessage" class="error-message"></p>

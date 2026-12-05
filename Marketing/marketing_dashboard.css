@@ -309,4 +309,4 @@ a.file-row:hover { background: #f1eee8; }
 }
 
 
-/* ---------- Forms ---------- */
+.dashboard-notifications{padding:0;margin:12px 0;list-style:none}.dashboard-notifications li{align-items:flex-start;padding:12px 0;border-bottom:1px solid #e8e5df;gap:10px}.dashboard-notifications li:last-child{border:0}.notif-dot{flex:0 0 8px;height:8px;border-radius:50%;background:#d4d0c8;margin-top:7px}.is-unread .notif-dot{background:#252525}.notif-body{min-width:0;flex:1;display:grid;gap:7px}.notif-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.notif-meta small{font-size:11px;color:#6b6862}.dashboard-notifications .notif-text{font-size:13px;line-height:1.45;overflow-wrap:anywhere}.is-unread .notif-text{font-weight:600}

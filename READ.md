@@ -22,14 +22,13 @@ git status
 Email and passwords:
 Admin - admin@pynx.web, admin987
 Finance  - finance@pynx.web, finance675
-Marketing / Creative and Design - marketing@pynx.web, marketing404
 Procument - procurement@pynx.web, procurement323
 Admin - admin@pynx.web, admin987 *
 Finance  - finance@pynx.web, finance675
 Marketing / Creative and Design - marketing@pynx.web, marketing404
 Procument - procurement@pynx.web, procurement323 *
 Inventory - inventory@pynx.web, inventory999
-Logistics - logictics@pynx.web, logictics111
+Logistics - logistics@pynx.web, logistics111
 
 
 

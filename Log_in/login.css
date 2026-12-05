@@ -604,3 +604,4 @@ button span {
         letter-spacing: 0.5px;
     }
 }
+.password-wrap{position:relative}.password-wrap input{padding-right:48px!important;width:100%;box-sizing:border-box}.password-wrap #togglePassword{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:36px;height:36px;padding:0;background:transparent;color:#333;border:0;display:grid;place-items:center;cursor:pointer}.password-wrap [hidden]{display:none!important}

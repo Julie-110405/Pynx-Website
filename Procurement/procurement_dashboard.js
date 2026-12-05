@@ -65,7 +65,7 @@ const fmt = d => d
 const stockStatus = i =>
     i.stock === 0
         ? 'Out of Stock'
-        : i.stock < i.min
+        : i.stock <= i.min
             ? 'Low Stock'
             : 'In Stock';
 

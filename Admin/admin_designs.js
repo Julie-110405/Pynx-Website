@@ -83,7 +83,7 @@
 
   async function load() {
     const { data, error } = await sb.from("marketing_designs")
-      .select("*, materials:marketing_design_materials(*), files:marketing_design_files(*)")
+      .select("*, materials:marketing_design_materials(*), files:marketing_design_files(*)").eq("archived", false)
       .order("updated_at", { ascending: false });
     if (error) throw error;
     designs = (data || []).map(mapDesign);
