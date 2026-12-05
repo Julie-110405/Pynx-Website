@@ -19,7 +19,7 @@ const DEPARTMENT_ROUTES = {
 const EMAIL_DOMAINS = ["@pynx.web", "@phynx.web"];
 
 /* Usernames whose email does not follow the normal pattern */
-const EMAIL_OVERRIDES = {};
+const EMAIL_OVERRIDES = { logistics: "logistics@pynx.web" };
 
 /* Messages for when a department page sends the user back here */
 const REASON_MESSAGES = {

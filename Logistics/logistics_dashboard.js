@@ -70,7 +70,7 @@
         } = await sb.auth.getSession();
 
         if (sessionError || !session) {
-            window.location.href = LOGIN_URL;
+            window.location.href = LOGIN_URL + "?reason=signin";
             return false;
         }
 
@@ -82,18 +82,18 @@
 
         if (error || !profile) {
             console.error('Profile error:', error);
-            alert('Unable to verify your department.');
+            
             await sb.auth.signOut();
-            window.location.href = LOGIN_URL;
+            window.location.href = LOGIN_URL + "?reason=noprofile";
             return false;
         }
 
-        const department = (profile.department || '').toLowerCase();
+        const department = (profile.department || '').trim().toLowerCase();
 
         if (!allowedDepartments.includes(department)) {
-            alert('You are not authorized to access Logistics.');
+            
             await sb.auth.signOut();
-            window.location.href = LOGIN_URL;
+            window.location.href = LOGIN_URL + "?reason=denied";
             return false;
         }
 
