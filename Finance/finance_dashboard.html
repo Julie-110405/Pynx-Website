@@ -131,7 +131,12 @@
         <p class="subtitle">Record expenses by department and category. Link an expense to a purchase order to track what has been paid.</p></div>
         <div class="actions"><button class="button button-dark" id="exp-add" type="button">Add expense</button></div>
       </div>
-      <div class="panel" id="refund-panel"><div class="panel-head"><h2>Refunds &amp; Adjustments</h2><button class="button" id="refund-refresh">Refresh</button></div><p class="subtitle">Expense records below show gross payments; budget and purchasing costs reflect verified adjustments.</p><div id="refund-list"></div></div><div class="metrics" id="exp-metrics"></div>
+      <div class="panel" id="refund-panel">
+        <div class="panel-head"><div><h2>Refunds &amp; Adjustments</h2><p>Review and verify supplier financial adjustments.</p></div><button class="button" id="refund-refresh" type="button">Refresh</button></div>
+        <div id="refund-list" aria-live="polite"></div>
+        <p class="refund-note">Original payments are preserved. Verified adjustments require database support.</p>
+      </div>
+      <div class="metrics" id="exp-metrics"></div>
       <div class="panel">
         <div class="toolbar">
           <input type="search" id="exp-q" placeholder="Search reference or description">

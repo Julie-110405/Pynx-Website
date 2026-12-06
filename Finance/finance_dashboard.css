@@ -241,3 +241,20 @@ body:has(#reports:target) .nav a[href="#reports"] { color: #fff; background: #3a
     object-fit: contain;
     margin: 0 auto 24px;
 }
+
+/* Refund panel - scoped to Finance */
+#refund-panel { margin-bottom: 16px; overflow: hidden; }
+#refund-panel .panel-head { gap: 12px; align-items: center; }
+#refund-panel .panel-head p { margin: 6px 0 0; color: var(--mut); font-size: 13px; }
+#refund-list { padding: 0 20px 16px; display: grid; gap: 12px; }
+.refund-state { padding: 28px 16px; border: 1px solid #dedbd5; border-radius: 10px; background: #faf9f6; text-align: center; }
+.refund-state strong { display: block; font-size: 15px; margin-bottom: 6px; }
+.refund-state p, .refund-note { color: var(--mut); font-size: 13px; line-height: 1.5; margin: 0; }
+#refund-panel .refund-note { padding: 0 20px 18px; }
+.refund-record { border: 1px solid #dedbd5; border-radius: 10px; padding: 16px; display: grid; gap: 12px; }
+.refund-record p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.refund-record strong { font-size: 15px; }
+.refund-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,180px),1fr)); gap: 12px; align-items: end; }
+.refund-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; }
+.refund-form input, .refund-form select { width: 100%; min-width: 0; box-sizing: border-box; padding: 10px; border: 1px solid #dedbd5; border-radius: 8px; background: #fff; color: var(--ink); font: inherit; }
+.refund-status { font-weight: 600; color: var(--mut); }

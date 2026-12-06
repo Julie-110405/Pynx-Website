@@ -411,8 +411,8 @@
           <td>${esc(e.description)}</td><td>${esc(poCode(e.purchase_order_id) || '–')}</td><td class="amount">${peso(e.amount)}</td>
           <td><span class="status ${e.payment_status === 'Paid' ? 'approved' : 'pending'}">${esc(e.payment_status)}</span></td>
           <td><div class="row-actions">
-            <button type="button" class="mini" data-act="toggle-paid" data-id="${e.id}">${e.payment_status === 'Paid' ? 'Mark unpaid' : 'Mark paid'}</button>
-            <button type="button" class="mini reject" data-act="del-expense" data-id="${e.id}">Delete</button></div></td></tr>`).join('')
+            ${e.payment_status === 'Paid' ? '<span class="secondary-cell">Payment recorded</span>' : `<button type="button" class="mini" data-act="toggle-paid" data-id="${e.id}">Mark paid</button>
+            <button type="button" class="mini reject" data-act="del-expense" data-id="${e.id}">Delete</button>`}</div></td></tr>`).join('')
       : `<tr><td colspan="9" class="empty-msg">${S.expenses.length ? 'No expenses match your filters.' : 'No expenses recorded yet. Press “Add expense”.'}</td></tr>`;
   }
 
@@ -477,16 +477,16 @@
 
   async function togglePaid(id) {
     const e = S.expenses.find(x => String(x.id) === String(id));
-    if (!e) return;
-    const { data, error } = await sb.from('expenses').update({ payment_status: e.payment_status === 'Paid' ? 'Unpaid' : 'Paid' }).eq('id', e.id).select();
+    if (!e || e.payment_status !== 'Unpaid' || !confirm(`Confirm payment of ${peso(e.amount)} for ${e.code}?`)) return;
+    const { data, error } = await sb.from('expenses').update({ payment_status: 'Paid' }).eq('id', e.id).eq('payment_status', 'Unpaid').select();
     if (error || !data || !data.length) return toast(error ? friendly(error) : 'You do not have permission to change expenses.');
     afterSave(`${e.code} marked ${data[0].payment_status.toLowerCase()}.`);
   }
 
   async function deleteExpense(id) {
     const e = S.expenses.find(x => String(x.id) === String(id));
-    if (!e || !confirm(`Delete ${e.code} (${peso(e.amount)}, ${e.description})? This cannot be undone.`)) return;
-    const { data, error } = await sb.from('expenses').delete().eq('id', e.id).select();
+    if (!e || e.payment_status !== 'Unpaid' || !confirm(`Delete ${e.code} (${peso(e.amount)}, ${e.description})? This cannot be undone.`)) return;
+    const { data, error } = await sb.from('expenses').delete().eq('id', e.id).eq('payment_status', 'Unpaid').select();
     if (error || !data || !data.length) return toast(error ? friendly(error) : 'You do not have permission to delete expenses.');
     afterSave(`${e.code} deleted.`);
   }

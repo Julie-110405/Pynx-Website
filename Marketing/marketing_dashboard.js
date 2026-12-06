@@ -230,6 +230,7 @@
     return out;
   };
 
+  const displayStatus = r => r.status === "Completed" && r.items.some(i => i.received < i.qty) ? "Awaiting receipt" : r.status;
   const releasedSummary = r => r.items.filter(i => i.released > 0).map(i => fmtNum(i.released) + " of " + fmtNum(i.qty) + " " + i.unit).join("; ");
   const materialLabel = r => !r.items.length ? "—" : r.items[0].name + (r.items.length > 1 ? " +" + (r.items.length - 1) + " more" : "");
   const qtyLabel = r => !r.items.length ? "—" : r.items.length > 1 ? r.items.length + " items" : fmtNum(r.items[0].qty) + " " + r.items[0].unit;
@@ -240,14 +241,14 @@
       case "Approved":  return r.inventoryConfirmed ? "Inventory confirmed availability" : "Approved by Admin · waiting for Inventory to check stock";
       case "Rejected":  return (String(r.remarks||"").startsWith("Inventory decline:") ? "Declined by Inventory" : "Returned by Admin") + (r.remarks ? " · " + r.remarks : "");
       case "Partial":   return "Partially fulfilled (" + releasedSummary(r) + ")";
-      case "Completed": return "Fully released to Marketing";
+      case "Completed": return displayStatus(r) === "Awaiting receipt" ? "Fully released; awaiting physical receipt" : "All requested materials received by Marketing";
       default:          return r.status;
     }
   }
   function summary() {
     const list = state.requisitions;
-    const count = s => list.filter(r => r.status === s).length;
-    return { total: list.length, pending: count("Pending"), approved: count("Approved") + count("Partial"),
+    const count = s => list.filter(r => displayStatus(r) === s).length;
+    return { total: list.length, pending: count("Pending"), approved: count("Approved") + count("Partial") + count("Awaiting receipt"),
       rejected: count("Rejected"), completed: count("Completed"), last: list[0] || null };
   }
   const designStats = () => ({
@@ -306,7 +307,7 @@
     id: r.id, createdAt: r.created_at, updatedAt: r.updated_at, project: r.project, reason: r.reason,
     neededBy: r.needed_by, status: r.status, remarks: r.remarks || "", inventoryConfirmed: r.inventory_confirmed,
     items: (r.items || []).slice().sort((a, b) => a.id - b.id).map(i => ({
-      name: i.material_name, sku: i.sku, unit: i.unit, qty: Number(i.qty), released: Number(i.released) })),
+      id: i.id, name: i.material_name, sku: i.sku, unit: i.unit, qty: Number(i.qty), released: Number(i.released), received: Number(i.received_qty || 0), receivedAt: i.received_at })),
     timeline: (r.events || []).slice().sort((a, b) => new Date(a.created_at) - new Date(b.created_at) || a.id - b.id)
       .map(e => ({ at: e.created_at, by: e.by_dept, text: e.message }))
   });
@@ -547,7 +548,7 @@
       .slice(0, 6)
       .map(r => `<tr class="row-link" data-open="${r.id}">
         <td>${r.id}</td><td class="product">${esc(materialLabel(r))}</td><td>${esc(r.project)}</td>
-        <td class="right">${esc(qtyLabel(r))}</td><td>${fmtDate(r.createdAt)}</td><td>${statusBadge(r.status)}</td></tr>`).join("");
+        <td class="right">${esc(qtyLabel(r))}</td><td>${fmtDate(r.createdAt)}</td><td>${statusBadge(displayStatus(r))}</td></tr>`).join("");
   }
 
   function pageDashboard(view) {
@@ -560,7 +561,7 @@
       { label: "Pending Requests",   value: s.pending,   note: "Awaiting Admin approval" },
       { label: "Approved Requests",  value: s.approved,  note: "Ready for Inventory checking" },
       { label: "Rejected Requests",  value: s.rejected,  note: "Needs attention" },
-      { label: "Completed Requests", value: s.completed, note: "Materials fully released" }
+      { label: "Completed Requests", value: s.completed, note: "Materials physically received" }
     ];
 
     view.innerHTML = `
@@ -612,7 +613,7 @@
           const last = r.timeline[r.timeline.length - 1] || { text: "" };
           const line = r.status === "Partial" || r.status === "Pending" || r.status === "Approved" ? statusText(r) : last.text;
           return `<li class="row-link" data-open="${r.id}"><div class="update-main"><strong>${esc(materialLabel(r))} · ${esc(qtyLabel(r))}</strong>
-            <span>${r.id} · ${esc(line)}</span></div>${statusBadge(r.status)}</li>`;
+            <span>${r.id} · ${esc(line)}</span></div>${statusBadge(displayStatus(r))}</li>`;
         }).join("") : '<li class="muted">No updates yet.</li>'}</ul></div>
       </section>
     </div>`;
@@ -652,11 +653,11 @@
   }
 
   function openRequestsHtml() {
-    const list = requisitions().filter(r => r.status !== "Completed");
+    const list = requisitions().filter(r => displayStatus(r) !== "Completed");
     if (!list.length) return '<p class="muted">You have no open requests.</p>';
     return '<ul class="req-list">' + list.map(r =>
       `<li class="req-item" data-open="${r.id}">
-        <div class="req-top"><strong>${r.id}</strong>${statusBadge(r.status)}</div>
+        <div class="req-top"><strong>${r.id}</strong>${statusBadge(displayStatus(r))}</div>
         <div class="req-material">${esc(materialLabel(r))} · ${esc(qtyLabel(r))}</div>
         <div class="muted">${esc(r.project)} · ${fmtDate(r.createdAt)}</div>
         ${r.status === "Partial" ? `<div class="req-progress">${bar(fulfilment(r))}<span class="muted">${fulfilment(r)}% released</span></div>` : ""}
@@ -1360,7 +1361,7 @@
     const q = hFilters.q.trim().toLowerCase();
     return requisitions().filter(r => {
       const day = dateKey(r.createdAt);
-      if (hFilters.status && r.status !== hFilters.status) return false;
+      if (hFilters.status && displayStatus(r) !== hFilters.status) return false;
       if (hFilters.from && day < hFilters.from) return false;
       if (hFilters.to && day > hFilters.to) return false;
       if (!q) return true;
@@ -1375,7 +1376,7 @@
       const showBar = r.status === "Approved" || r.status === "Partial" || r.status === "Completed";
       return `<tr class="row-link" data-open="${r.id}">
         <td><strong>${r.id}</strong></td><td>${fmtDate(r.createdAt)}</td><td class="product">${esc(materialLabel(r))}</td>
-        <td>${esc(r.project)}</td><td class="right">${esc(qtyLabel(r))}</td><td>${statusBadge(r.status)}</td>
+        <td>${esc(r.project)}</td><td class="right">${esc(qtyLabel(r))}</td><td>${statusBadge(displayStatus(r))}</td>
         <td class="fulfil">${showBar ? bar(pct) + `<span class="muted">${pct}% released</span>` : '<span class="muted">—</span>'}</td></tr>`;
     }).join("");
   }
@@ -1407,7 +1408,7 @@
         <button type="button" class="btn btn-light" id="exportCsv">Export CSV</button></header>
       <div class="toolbar">
         <input type="text" id="hQ" class="search-input" placeholder="Search ID, material, project" value="${esc(hFilters.q)}">
-        <select id="hStatus" class="select-input"><option value="">All statuses</option>${["Pending", "Approved", "Partial", "Rejected", "Completed"].map(s =>
+        <select id="hStatus" class="select-input"><option value="">All statuses</option>${["Pending", "Approved", "Partial", "Rejected", "Awaiting receipt", "Completed"].map(s =>
           `<option value="${s}"${hFilters.status === s ? " selected" : ""}>${s === "Partial" ? "Partially fulfilled" : s}</option>`).join("")}</select>
         <label class="date-filter">From <input type="date" id="hFrom" value="${hFilters.from}"></label>
         <label class="date-filter">To <input type="date" id="hTo" value="${hFilters.to}"></label>
@@ -1474,16 +1475,16 @@
       if (!r) { m.close(); return; }
       const sims = DEMO_TOOLS ? simButtons(r) : [];
       box.innerHTML = `
-        <div class="modal-head"><div><h2 class="modal-title">${r.id}</h2><p class="muted">Submitted ${fmtDate(r.createdAt)} · Needed by ${fmtDate(r.neededBy)}</p></div>${statusBadge(r.status)}</div>
+        <div class="modal-head"><div><h2 class="modal-title">${r.id}</h2><p class="muted">Submitted ${fmtDate(r.createdAt)} · Needed by ${fmtDate(r.neededBy)}</p></div>${statusBadge(displayStatus(r))}</div>
         <div class="detail-grid">
           <div><span>Project / Purpose</span>${esc(r.project)}</div>
           <div><span>Current update</span>${esc(statusText(r))}</div>
           <div class="full"><span>Reason for request</span>${esc(r.reason)}</div>
         </div>
-        <div class="table-scroll"><table class="table table-compact"><thead><tr><th>Material</th><th class="right">Requested</th><th class="right">Released</th><th class="right">Remaining</th></tr></thead><tbody>${
+        <div class="table-scroll"><table class="table table-compact"><thead><tr><th>Material</th><th class="right">Requested</th><th class="right">Released</th><th class="right">Received</th><th class="right">Remaining to release</th><th>Receipt</th></tr></thead><tbody>${
           r.items.map(i => { const rem = Math.max(0, i.qty - i.released);
             return `<tr><td class="product">${esc(i.name)}</td><td class="right">${fmtNum(i.qty)} ${esc(i.unit)}</td><td class="right">${fmtNum(i.released)}</td>
-              <td class="right">${rem ? fmtNum(rem) : '<span class="badge badge-green">Done</span>'}</td></tr>`; }).join("")}</tbody></table></div>
+              <td class="right">${fmtNum(i.received)}</td><td class="right">${fmtNum(rem)}</td><td>${i.released > i.received ? `<button type="button" class="btn btn-dark btn-sm" data-receipt="${i.id}">Confirm ${fmtNum(i.released-i.received)} received</button>` : i.receivedAt ? esc(fmtDateTime(i.receivedAt)) : "—"}</td></tr>`; }).join("")}</tbody></table></div>
         ${r.remarks ? `<div class="remark ${r.status === "Rejected" ? "remark-bad" : ""}"><b>Decision remarks:</b> ${esc(r.remarks)}</div>` : ""}
         <h3 class="sub-title">Activity</h3>
         <ul class="timeline">${r.timeline.map(t => `<li><b>${esc(t.by)}</b> · ${esc(t.text)}<span>${fmtDateTime(t.at)}</span></li>`).join("")}</ul>
@@ -1495,6 +1496,14 @@
     paint();
 
     m.addEventListener("click", async e => {
+      const receipt = e.target.closest("[data-receipt]");
+      if (receipt) {
+        const item = getRequisition(id)?.items.find(i => String(i.id) === receipt.dataset.receipt);
+        if (!item || !window.confirm(`Confirm physical receipt of ${item.released-item.received} ${item.unit} of ${item.name}?`)) return;
+        receipt.disabled = true;
+        const ok = await act(async () => { const {error} = await sb.rpc("pynx_confirm_marketing_receipt", {p_req:id,p_item:item.id,p_released:item.released}); if(error) throw error; await reload(); }, "Receipt confirmed.");
+        if(ok) paint(); else receipt.disabled=false; return;
+      }
       const sim = e.target.closest("[data-sim]");
       if (sim) {
         sim.disabled = true;
