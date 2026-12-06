@@ -245,9 +245,11 @@ async function load() {
         issue: x.issue,
         supplier: x.deliveries?.suppliers?.name || '',
         status: x.status,
-        res: x.resolution || ''
+        res: x.resolution || '', pendingRefund: false
     }));
 
+    const refunds = await sb.from('pynx_refunds').select('discrepancy_id,verified_at');
+    if (!refunds.error) D.disc.forEach(d=>d.pendingRefund=refunds.data.some(r=>r.discrepancy_id===d._id&&!r.verified_at));
     if (mr !== null && lr !== null) D.reqs = [
         ...(mr || []).map(x => ({
             id: x.id,
@@ -514,9 +516,9 @@ function delivery() {
                     <td>${esc(d.del)}</td>
                     <td>${esc(d.issue)}</td>
                     <td>${esc(d.supplier)}</td>
-                    <td>${pill(d.status)}</td>
+                    <td>${pill(d.pendingRefund?'Awaiting Finance':d.status)}</td>
                     <td class="r">
-                        ${d.status === 'Open'
+                        ${d.status === 'Open' && !d.pendingRefund
                             ? `<button class="sm" onclick="resolveD('${esc(d.id)}')">Resolve Issue</button>`
                             : ''}
                     </td>
@@ -638,20 +640,20 @@ function resolveD(id) {
 
         <label for="v1">Resolution agreed with supplier</label>
 
-        <select id="v1" onchange="document.getElementById('resHelp').textContent=resolutionHelp(this.value)">
+        <select id="v1" onchange="document.getElementById('resHelp').textContent=resolutionHelp(this.value);document.getElementById('refundFields').hidden=this.value==='Replacement'">
             <option>Replacement</option>
             <option>Refund</option>
             <option>Credit note</option>
         </select><p id="resHelp" class="pr-summary">${resolutionHelp("Replacement")}</p>
 
-        <div class="tools" style="margin-top:16px;justify-content:flex-end">
+        <div id="refundFields" hidden><label>Agreed amount (PHP)</label><input id="refundAmount" type="number" min="0.01" step="0.01"><label>Supplier agreement remarks</label><textarea id="refundRemarks"></textarea></div><div class="tools" style="margin-top:16px;justify-content:flex-end">
             <button onclick="closeM()">Cancel</button>
             <button class="pri" onclick="saveRes('${esc(id)}')">Confirm Resolution</button>
         </div>
     `);
 }
 
-function saveRes(id){const x=D.disc.find(d=>String(d.id)===String(id));if(!x)return;const resolution=$('#v1').value;prConfirm('Confirm supplier resolution?',`${id} · ${resolution}`,async()=>{const {error}=await sb.rpc('rw_resolve_discrepancy',{p_id:x._id,p_resolution:resolution});if(error)throw Error(error.message);await load();render();toast('Discrepancy resolved.');},()=>resolveD(id));}
+function saveRes(id){const x=D.disc.find(d=>String(d.id)===String(id));if(!x)return;const resolution=$('#v1').value;const amount=Number($('#refundAmount').value),remarks=$('#refundRemarks').value;prConfirm('Confirm supplier resolution?',`${id} · ${resolution}`,async()=>{const {error}=await (resolution==='Replacement'?sb.rpc('rw_resolve_discrepancy',{p_id:x._id,p_resolution:resolution}):sb.rpc('pynx_request_refund',{p_id:x._id,p_kind:resolution,p_amount:amount,p_remarks:remarks}));if(error)throw Error(error.message);await load();render();toast(resolution==='Replacement'?'Replacement requested.':'Sent to Finance for verification.');},()=>resolveD(id));}
 
 // RENDER DASHBOARD
 

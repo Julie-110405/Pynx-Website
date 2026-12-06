@@ -27,7 +27,7 @@
   const NAV = [
     { id: 'dashboard',   icon: '▦', label: 'Dashboard' },
     { id: 'requisition', icon: '☰', label: 'Requisition' },
-    { id: 'products',    icon: '▤', label: 'Products & Materials' },
+    { id: 'products',    icon: '▤', label: 'Products' },
     { id: 'delivery',    icon: '▷', label: 'Purchasing & Deliveries' },
     { id: 'reports',     icon: '▥', label: 'Inventory Reports' }
   ];
@@ -509,23 +509,15 @@
     if(lr.error){root.innerHTML=head('Requisition')+`<div class="card">${esc(lr.error.message)}</div>`;return;}
     reqs.push(...(lr.data||[]).map(r=>({...r,source:'logistics',ref:r.code||String(r.id),id:'LOG:'+r.id,rawId:r.id,project:r.purpose,items:(r.logistics_requisition_items||[]).map(i=>({...i,material_name:i.item}))})));
     const dept=r=>r.source==='logistics'?'Logistics':'Marketing & Design';
-    /* Design projects that Admin approved and Inventory still has to check */
-    const dres = await sb.from('marketing_designs')
-      .select('id, name, category, status, inventory_check, sent_to_purchasing, ' +
-              'marketing_design_materials(sku, material_name, unit, qty)')
-      .eq('status', 'Approved')
-      .order('updated_at', { ascending: false });
-    const designs = dres.error ? [] : (dres.data || []).map(d => ({ ...d, items: d.marketing_design_materials || [] }));
-
     const linked = r => state.purchases.filter(p => String(p.requisition_id) === String(r.id) && isOpenReq(p));
     const group = r => r.status === 'Rejected' ? 'declined' : r.status === 'Completed' ? 'complete' : linked(r).length || r.status === 'Partial' || r.inventory_confirmed ? 'progress' : 'review';
     const tabs = [['review','To Review'],['progress','In Progress'],['complete','Completed'],['declined','Declined']];
     const detail = r => r.status==='Rejected'?'Declined':r.status==='Completed'?'Fully fulfilled':linked(r).length?'Awaiting purchase / delivery':r.status==='Partial'?'Partially released':r.inventory_confirmed?'Ready to release':analyzeReq(r).totalShort>0?'Stock shortage':'Stock available';
     const wrap = document.createElement('div');
     wrap.innerHTML = `${head('Requisition','Review, fulfill and monitor departmental requisitions.')}
-      <div class="tabs"><button data-stock-type="req">Departmental Requisitions</button><button data-stock-type="design">Project Materials (${designs.filter(d=>d.inventory_check==='Waiting').length})</button></div><section id="req-section"><div class="tabs rq-tabs">${tabs.map(([id,label]) => `<button data-rq-tab="${id}">${label} (${reqs.filter(r=>group(r)===id).length})</button>`).join('')}</div>
+      <section id="req-section"><div class="tabs rq-tabs">${tabs.map(([id,label]) => `<button data-rq-tab="${id}">${label} (${reqs.filter(r=>group(r)===id).length})</button>`).join('')}</div>
       <div class="card"><div class="tools"><input id="rq-search" type="search" placeholder="Search requisition" aria-label="Search requisitions"><select id="rq-filter" aria-label="Progress filter"><option value="">All statuses</option>${['Awaiting purchase / delivery','Partially released','Ready to release'].map(x=>`<option>${x}</option>`).join('')}</select></div><div id="rq-table"></div><div class="acts"><span id="rq-page-label" class="mut"></span><button data-prev>Previous</button><button data-next>Next</button></div></div>
-      </section><section id="design-section"><div class="card"><h2>Project Materials</h2><p class="mut">Review approved projects and arrange missing materials. Availability is not a reservation.</p><div class="tools"><input id="ds-search" type="search" placeholder="Search project name or ID"><select id="ds-stage"><option value="review">To Review</option><option value="progress">In Progress</option><option value="available">Stock Available</option><option value="all">All approved projects</option></select></div><div id="ds-table"></div><div class="acts"><span id="ds-page" class="mut"></span><button data-dprev>Previous</button><button data-dnext>Next</button></div></div></section>`;
+      </section>`;
     root.replaceChildren(wrap);
     $('#rq-search',wrap).value=rq.q; $('#rq-filter',wrap).value=rq.filter;
     function draw() {
@@ -541,31 +533,8 @@
     $('#rq-search',wrap).oninput=e=>{rq.q=e.target.value;rq.page=1;draw();}; $('#rq-filter',wrap).onchange=e=>{rq.filter=e.target.value;rq.page=1;draw();};
     $('[data-prev]',wrap).onclick=()=>{rq.page--;draw();}; $('[data-next]',wrap).onclick=()=>{rq.page++;draw();};
 
-    function switchType(){
-      $('#req-section',wrap).hidden=stockRequestType!=='req'; $('#design-section',wrap).hidden=stockRequestType!=='design';
-      wrap.querySelectorAll('[data-stock-type]').forEach(b=>b.classList.toggle('on',b.dataset.stockType===stockRequestType));
-    }
-    on(wrap,'click','[data-stock-type]',el=>{stockRequestType=el.dataset.stockType;switchType();}); switchType();
-    function designGroup(d){return d.inventory_check==='Available'?'available':d.inventory_check==='Waiting'?'review':'progress';}
-    function drawDesigns(){
-      const list=designs.filter(d=>(designStage==='all'||designGroup(d)===designStage)&&[d.id,d.name,d.category].join(' ').toLowerCase().includes(designSearch.toLowerCase()));
-      const pages=Math.max(1,Math.ceil(list.length/10)); designPage=Math.min(designPage,pages);
-      const rows=list.slice((designPage-1)*10,designPage*10).map(d=>{const a=analyzeDesign(d);const status=d.sent_to_purchasing?'Purchase requested':a.totalShort>0?'Stock shortage':'Stock available';return `<tr><td><b>${esc(d.name)}</b><small>${esc(d.id)} · ${esc(d.category)}</small></td><td>${d.items.length}</td><td>${pill(a.totalShort>0||d.sent_to_purchasing?'warn':'ok',status)}</td><td><button class="sm pri" data-dreview="${esc(d.id)}">Review</button></td></tr>`;}).join('');
-      $('#ds-table',wrap).innerHTML=table(['Project','Material lines','Availability','Action'],rows,dres.error?'Design projects could not be loaded.':'No projects in this stage.');
-      $('#ds-page',wrap).textContent=`${list.length} projects · Page ${designPage} of ${pages}`; $('[data-dprev]',wrap).disabled=designPage<=1; $('[data-dnext]',wrap).disabled=designPage>=pages;
-    }
-    $('#ds-search',wrap).value=designSearch; $('#ds-stage',wrap).value=designStage;
-    $('#ds-search',wrap).oninput=e=>{designSearch=e.target.value;designPage=1;drawDesigns();}; $('#ds-stage',wrap).onchange=e=>{designStage=e.target.value;designPage=1;drawDesigns();};
-    $('[data-dprev]',wrap).onclick=()=>{designPage--;drawDesigns();}; $('[data-dnext]',wrap).onclick=()=>{designPage++;drawDesigns();}; drawDesigns();
     const find = id => reqs.find(x => String(x.id) === String(id));
     on(wrap,'click','[data-open]',el=>{const r=find(el.dataset.open);if(r)openRequisition(r,root);});
-    on(wrap,'click','[data-dreview]',el=>{
-      const d=designs.find(x=>String(x.id)===el.dataset.dreview); if(!d)return;
-      const a=analyzeDesign(d), short=a.totalShort>0;
-      const m=modal(`<h2>Project Material Review</h2><p class="mut">${esc(d.id)} · ${esc(d.name)}</p><div class="card"><b>Project information</b><p>Marketing &amp; Design · Admin approved</p><p>Material check: ${esc(d.inventory_check)}</p></div>${a.lines.map(L=>`<div class="card"><b>${esc(L.it.material_name)}</b><div class="grid g3"><div><small>Required</small><div class="big">${num(L.it.qty)}</div></div><div><small>On hand</small><div class="big">${num(L.onHand)}</div></div><div><small>Shortage</small><div class="big">${num(L.shortage)}</div></div></div><small>${esc(L.it.unit)}</small></div>`).join('')}<div class="card"><b>Next action</b><p>${d.sent_to_purchasing?'A purchase request has already been submitted. Check Purchasing &amp; Deliveries.':short?'Request purchasing for missing materials. This does not reject the project.':'Confirm current material availability. This does not reserve or release stock.'}</p>${!d.sent_to_purchasing&&d.items.length&&short?'<button class="pri" data-project-buy>Request Shortage Purchasing</button>':''}${!short&&d.items.length&&d.inventory_check==='Waiting'?'<button class="pri" data-project-check>Confirm Materials Available</button>':''}</div><p class="mut">Physical release still requires a departmental requisition. Reservations are not yet implemented.</p><div class="acts"><button data-close>Close</button></div>`,true);
-      const act=async(b,buy)=>{b.disabled=true;const ok=await actionDialog(buy?'Request shortage purchasing?':'Confirm materials available?',buy?'Create purchase requests for missing materials of '+d.id+'. No stock is deducted.':'Record current availability for '+d.id+'. No stock is reserved or deducted.',buy?'Submit Request':'Confirm Availability');if(!ok){b.disabled=false;return;}const done=await call(buy?'inventory_project_request_shortage':'inventory_design_check',buy?{p_design:String(d.id)}:{p_design:String(d.id),p_available:true});if(done){closeModal();await loadData();viewRequisition(root);}else b.disabled=false;};
-      const buy=$('[data-project-buy]',m), check=$('[data-project-check]',m);if(buy)buy.onclick=()=>act(buy,true);if(check)check.onclick=()=>act(check,false);
-    });
     if (openId) { const r = find(openId); if (r) openRequisition(r, root); }
   }
 
@@ -1004,7 +973,7 @@
       body.innerHTML = '<p class="mut">Loading deliveries…</p>';
 
       const { data, error } = await sb.from('deliveries')
-        .select('id, code, qty, status, accepted_qty, actual_received_qty, damaged_qty, missing_qty, inspection_notes, ' +
+        .select('id, code, replacement_for_id, qty, status, accepted_qty, actual_received_qty, damaged_qty, missing_qty, inspection_notes, ' +
                 'purchase_orders(item, code), suppliers(name)')
         .in('status', ['Received', 'Completed', 'With Issues'])
         .order('created_at', { ascending: false });
@@ -1031,7 +1000,7 @@
         const action = d.status==='Received' ? `<button class="sm pri" data-inspect="${esc(d.id)}">Inspect</button>` : done ? pill('ok','Added to inventory') : accepted===0 && d.accepted_qty!==null ? pill('warn','No accepted stock') : pill('warn','Verify movement record');
 
         return `<tr>
-          <td><b>${esc(d.code)}</b></td>
+          <td><b>${esc(d.code)}</b>${d.replacement_for_id?'<small>Replacement</small>':''}</td>
           <td>${esc(poCode || '—')}</td>
           <td>${esc(itemName || '—')}</td>
           <td>${esc((d.suppliers && d.suppliers.name) || '—')}</td>
@@ -1078,10 +1047,10 @@
 
     on(root,'click','[data-inspect]',el=>{
       const d=deliveryRows.find(x=>String(x.id)===el.dataset.inspect); if(!d)return;
-      const m=modal(`<h2>Delivery Inspection</h2><p>${esc(d.code)} · ${esc(d.purchase_orders?.item||'')}</p><p>Ordered: ${num(d.qty)}</p><label>Actual received quantity</label><input id="ins-rec" type="number" min="0" max="${esc(d.qty)}" step="1" value="${esc(d.actual_received_qty??'')}"><label>Damaged quantity</label><input id="ins-dmg" type="number" min="0" step="1" value="0"><p id="ins-result"></p><label>Inspection remarks (required for discrepancies)</label><textarea id="ins-notes"></textarea><div class="acts"><button data-close>Cancel</button><button class="pri" id="ins-save">Confirm Inspection</button></div>`);
+      const m=modal(`<h2>Delivery Inspection</h2><p>${d.replacement_for_id?"Replacement · ":""}${esc(d.code)} · ${esc(d.purchase_orders?.item||'')}</p><p>Ordered: ${num(d.qty)}</p><label>Actual received quantity</label><input id="ins-rec" type="number" min="0" max="${esc(d.qty)}" step="1" value="${esc(d.actual_received_qty??'')}"><label>Damaged quantity</label><input id="ins-dmg" type="number" min="0" step="1" value="0"><p id="ins-result"></p><label>Inspection remarks (required for discrepancies)</label><textarea id="ins-notes"></textarea><div class="acts"><button data-close>Cancel</button><button class="pri" id="ins-save">Confirm Inspection</button></div>`);
       const rec=$('#ins-rec',m), dmg=$('#ins-dmg',m), notes=$('#ins-notes',m), save=$('#ins-save',m); let busy=false;
-      function check(){const r=Number(rec.value),x=Number(dmg.value),q=Number(d.qty);const valid=rec.value!==''&&dmg.value!==''&&Number.isInteger(r)&&Number.isInteger(x)&&r>=0&&r<=q&&x>=0&&x<=r;$('#ins-result',m).textContent=valid?`Accepted: ${r-x} · Missing: ${q-r}`:'Enter valid whole quantities.';save.disabled=busy||!valid||((x>0||r<q)&&notes.value.trim().length<3);return valid;}
-      m.addEventListener('input',check);check();save.onclick=async()=>{if(busy||!check()||save.disabled)return;busy=true;check();try{const {error}=await sb.rpc('rw_inspect_delivery',{p_delivery_id:d.id,p_received:Number(rec.value),p_damaged:Number(dmg.value),p_notes:notes.value.trim()});if(error)throw error;closeModal();toast('Inspection recorded');await refresh();}catch(e){toast(e.message||String(e));}finally{busy=false;check();}};
+      function check(){const r=Number(rec.value),x=Number(dmg.value),q=Number(d.qty);const valid=rec.value!==''&&dmg.value!==''&&Number.isInteger(r)&&Number.isInteger(x)&&r>=0&&r<=q&&x>=0&&x<=r;$('#ins-result',m).textContent=valid?`Accepted: ${r-x} · Missing: ${q-r}`:'Enter valid whole quantities.';const needsRemarks=valid&&(x>0||r<q)&&notes.value.trim().length<3;if(needsRemarks)$('#ins-result',m).textContent+=' — Enter inspection remarks to continue.';save.disabled=busy||!valid||needsRemarks;return valid;}
+      m.addEventListener('input',check);check();save.onclick=async()=>{if(busy||!check()||save.disabled)return;busy=true;check();try{const {error}=await sb.rpc('rw_inspect_delivery',{p_delivery_id:d.id,p_received:Number(rec.value),p_damaged:Number(dmg.value),p_notes:notes.value.trim()});if(error)throw error;closeModal();toast('Inspection recorded');await refresh();}catch(e){toast(e.message||String(e));}finally{busy=false;if(m.isConnected)check();}};
     });
   }
 

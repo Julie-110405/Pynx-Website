@@ -288,14 +288,14 @@
           pur = { badge: "badge-red", label: "Not yet sent", note: "Not yet passed to Purchasing" };
         } else {
           const pp = designPurch(d.id);
-          if (!pp.rows.length) pur = { badge: "badge-yellow", label: "Sent to Purchasing", note: "Inventory passed the request to Purchasing" };
+          if (!pp.rows.length) pur = { badge: "badge-yellow", label: "Sent to Purchasing", note: "Approved project forwarded to Procurement" };
           else if (!pp.purchased) pur = { badge: "badge-yellow", label: "Requested", note: "Waiting for Purchasing to buy the products" };
           else if (pp.purchased < pp.rows.length) pur = { badge: "badge-yellow", label: "Partly purchased", note: pp.purchased + " of " + pp.rows.length + " products purchased" };
           else if (pp.inInv === pp.rows.length) pur = { badge: "badge-green", label: "Purchased · In Inventory", note: "Everything was bought and is already in Inventory" };
           else pur = { badge: "badge-yellow", label: "Purchased · Not in Inventory", note: "Bought by Purchasing, waiting to arrive in Inventory" };
         }
       } else {
-        inv = { badge: "badge-yellow", label: "Checking", note: "Inventory is checking stock" };
+        inv = { badge: "badge-yellow", label: "Checking", note: "Stock availability is being assessed" };
         pur = { badge: "badge-blue", label: "—", note: "" };
       }
     }
@@ -1047,7 +1047,7 @@
     } : { name: "", category: "", status: "Ongoing", progress: 0, description: "", requirements: "",
           materials: [{ name: "", qty: "" }], files: [], cover: null, removed: [] };
 
-    const saveLabel = !existing ? "Submit to Admin" : existing.returned ? "Save & resubmit" : "Save changes";
+    const saveLabel = !existing ? "Send to Admin for Approval" : existing.returned ? "Send to Admin for Approval" : "Save changes";
     const statusField = locked
       ? `<div class="field"><label>Status</label><select name="status">
            <option value="Approved"${existing.status === "Approved" ? " selected" : ""}>Approved (in production)</option>

@@ -131,7 +131,7 @@
         <p class="subtitle">Record expenses by department and category. Link an expense to a purchase order to track what has been paid.</p></div>
         <div class="actions"><button class="button button-dark" id="exp-add" type="button">Add expense</button></div>
       </div>
-      <div class="metrics" id="exp-metrics"></div>
+      <div class="panel" id="refund-panel"><div class="panel-head"><h2>Refunds &amp; Adjustments</h2><button class="button" id="refund-refresh">Refresh</button></div><p class="subtitle">Expense records below show gross payments; budget and purchasing costs reflect verified adjustments.</p><div id="refund-list"></div></div><div class="metrics" id="exp-metrics"></div>
       <div class="panel">
         <div class="toolbar">
           <input type="search" id="exp-q" placeholder="Search reference or description">
@@ -204,6 +204,6 @@
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="../config/supabase.js"></script>
-  <script src="finance_dashboard.js"></script>
-</body>
+  <script src="finance_dashboard.js?v=final-checking"></script>
+<script src="refunds.js"></script></body>
 </html>

@@ -568,3 +568,4 @@ textarea {font:inherit;border:1px solid var(--line);border-radius:var(--radius-f
     object-fit: contain;
     margin: 0 auto 24px;
 }
+.sidebar .logo{display:block;width:130px;max-width:100%;height:auto;object-fit:contain;margin:0 auto 24px;visibility:visible;opacity:1;}

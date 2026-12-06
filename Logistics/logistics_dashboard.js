@@ -202,11 +202,7 @@
                 'id'
             ),
 
-            get(
-                'logistics_requisitions',
-                '*, logistics_requisition_items(id,sku,item,unit,qty,released)',
-                'created_at'
-            ),
+            Promise.resolve([]),
 
             get(
                 'inventory_products',
@@ -225,7 +221,7 @@
         po: row.purchase_orders?.code || '',
         supplier: row.suppliers?.name || '',
         date: fmt(row.expected_date), expected: row.expected_date, receivedDate: row.received_date, receivedBy: row.received_by,
-        items: row.items || '',
+        items: (row.replacement_for_id ? 'Replacement · ' : '') + (row.items || ''),
         qty: Number(row.qty) || 0,
         actualReceived: row.actual_received_qty,
         accepted: row.accepted_qty,
@@ -275,7 +271,6 @@
 
     const VIEWS = [
         ['dashboard', 'Dashboard'],
-        ['requisition', 'Requisition'],
         ['delivery', 'Delivery']
     ];
 
@@ -342,7 +337,7 @@
         D.dels.find(delivery => delivery.id === id);
 
     function go(newView, newTab) {
-        view = newView;
+        view = newView === "requisition" ? "dashboard" : newView;
         if (newTab) tab = newTab;
         q = '';
         render();
@@ -413,8 +408,8 @@
 
     function dashboard(){
       const incoming=by(['Pending','Scheduled','Delayed']);
-      return `<h1>Welcome to Logistics!</h1><p class="sub">Manage requisitions and incoming deliveries.</p><div class="grid g4">${metric('Incoming Deliveries',incoming.length,"go('delivery','Incoming Deliveries')")}${metric('Awaiting Inspection',by(['Received']).length,"go('delivery','Awaiting Inspection')")}${metric('Delayed Deliveries',incoming.filter(overdue).length,"go('delivery','Incoming Deliveries')")}${metric('Completed Deliveries',by(['Completed']).length,"go('delivery','Delivery History')")}</div>
-      <div class="grid g2"><div class="card"><h2>Needs Your Attention</h2>${incoming.slice(0,5).map(d=>`<div class="row"><span><b>${esc(d.id)}</b><br><span class="mut">${esc(d.items)} · ${overdue(d)?'Overdue / delayed':esc(d.date)}</span></span>${act('receive',d.id,'Receive',true)}</div>`).join('')||'<p class="mut">No incoming deliveries.</p>'}<div class="row"><span>${D.disc.filter(d=>d.status==='Open').length} open supplier issues</span><button onclick="go('delivery','Delivery Issues')">View</button></div></div><div class="card"><h2>Requisition Overview</h2>${[['Pending',D.reqs.filter(r=>r.status==='Pending').length],['In Progress',D.reqs.filter(r=>['Approved','Partial'].includes(r.status)).length],['Completed',D.reqs.filter(r=>r.status==='Completed').length]].map(([k,v])=>`<div class="row"><span>${k}</span><b>${v}</b></div>`).join('')}<button onclick="go('requisition')">View requisitions</button></div></div><div class="card"><h2>Upcoming Deliveries</h2>${table(['Delivery','PO','Supplier','Expected','Status'],incoming.slice(0,5).map(d=>`<tr><td>${esc(d.id)}</td><td>${esc(d.po)}</td><td>${esc(d.supplier)}</td><td>${esc(d.date)}</td><td>${pill(d.status)}</td></tr>`))}</div>`;
+      return `<h1>Welcome to Logistics!</h1><p class="sub">Manage incoming supplier deliveries.</p><div class="grid g4">${metric('Incoming Deliveries',incoming.length,"go('delivery','Incoming Deliveries')")}${metric('Awaiting Inspection',by(['Received']).length,"go('delivery','Awaiting Inspection')")}${metric('Delayed Deliveries',incoming.filter(overdue).length,"go('delivery','Incoming Deliveries')")}${metric('Completed Deliveries',by(['Completed']).length,"go('delivery','Delivery History')")}</div>
+      <div class="grid g2"><div class="card"><h2>Needs Your Attention</h2>${incoming.slice(0,5).map(d=>`<div class="row"><span><b>${esc(d.id)}</b><br><span class="mut">${esc(d.items)} · ${overdue(d)?'Overdue / delayed':esc(d.date)}</span></span>${act('receive',d.id,'Receive',true)}</div>`).join('')||'<p class="mut">No incoming deliveries.</p>'}<div class="row"><span>${D.disc.filter(d=>d.status==='Open').length} open supplier issues</span><button onclick="go('delivery','Delivery Issues')">View</button></div></div></div><div class="card"><h2>Upcoming Deliveries</h2>${table(['Delivery','PO','Supplier','Expected','Status'],incoming.slice(0,5).map(d=>`<tr><td>${esc(d.id)}</td><td>${esc(d.po)}</td><td>${esc(d.supplier)}</td><td>${esc(d.date)}</td><td>${pill(d.status)}</td></tr>`))}</div>`;
     }
 
     /* ==========================================
